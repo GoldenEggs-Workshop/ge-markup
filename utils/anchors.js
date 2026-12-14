@@ -67,7 +67,7 @@ export function resolveStrokePoints(stroke, layerBoard, currentBoard, overlayEl)
         if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return stroke
         return {
           ...stroke,
-          points: stroke.points.map(([x, y, p]) => [round1(x + dx), round1(y + dy), p]),
+          points: stroke.points.map(([x, y, ...rest]) => [round1(x + dx), round1(y + dy), ...rest]),
         }
       }
     }
@@ -78,7 +78,7 @@ export function resolveStrokePoints(stroke, layerBoard, currentBoard, overlayEl)
     const sy = layerBoard.h && currentBoard.h ? currentBoard.h / layerBoard.h : sx
     return {
       ...stroke,
-      points: stroke.points.map(([x, y, p]) => [round1(x * sx), round1(y * sy), p]),
+      points: stroke.points.map(([x, y, ...rest]) => [round1(x * sx), round1(y * sy), ...rest]),
     }
   }
   return stroke

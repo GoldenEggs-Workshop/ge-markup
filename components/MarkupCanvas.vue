@@ -2,11 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   buildHitEntry,
+  centerlinePath,
   dotRadius,
   ERASER_SIZES,
+  highlighterStampMetrics,
   NARROW_PEN_IDS,
   nextId,
   PEN_BY_ID,
+  pencilEffectiveOpacity,
   PENS,
   stepPresetSize,
   strokePath,
@@ -390,14 +393,33 @@ const liveSvgPaths = computed(() => {
     const raw = item?.stroke
     if (!raw || raw.erase || raw.pen === 'text' || !raw.points?.length) continue
     const s = props.anchorRoot ? resolveStrokePoints(raw, item.board, props.board, props.anchorRoot) : raw
-    const d = strokePath(s.pen || 'pen', s.size || 4, s.points, false, s.shape)
+    const preset = PEN_BY_ID[s.pen] || PEN_BY_ID.pen
+    const size = s.size || preset.defaultSize || 4
+    const isStroke = preset.renderKind === 'stroke'
+    const isHighlighter = preset.id === 'highlighter'
+    const d = isStroke
+      ? centerlinePath(s.points, { sharpCorners: isHighlighter })
+      : strokePath(preset.id, size, s.points, false, s.shape)
+    const pt0 = s.points[0]
+    let hiRect = null
+    if (isHighlighter && !d && pt0) {
+      const { w, h, rx } = highlighterStampMetrics(size)
+      hiRect = { x: pt0[0] - w / 2, y: pt0[1] - h / 2, w, h, rx }
+    }
     out.push({
       key: item.key || item.id,
       d,
-      point: s.points[0],
-      r: dotRadius(s.size || 4),
+      isStroke,
+      size,
+      linecap: preset.linecap || 'round',
+      linejoin: preset.linejoin || 'round',
+      miterlimit: preset.miterlimit || undefined,
+      blend: preset.blend === 'multiply',
+      hiRect,
+      point: pt0,
+      r: dotRadius(size),
       color: adaptColorForTheme(s.color || item.color || LIGHT_INK, props.theme, props.adaptiveInk),
-      opacity: s.opacity ?? 1,
+      opacity: preset.texture === 'graphite' ? pencilEffectiveOpacity(s) : (s.opacity ?? preset.defaultOpacity ?? 1),
     })
   }
   return out
@@ -567,8 +589,47 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
       aria-hidden="true"
     >
       <template v-for="p in liveSvgPaths" :key="p.key">
-        <path v-if="p.d" :d="p.d" :fill="p.color" :fill-opacity="p.opacity" class="gm-live-path" />
-        <circle v-else :cx="p.point[0]" :cy="p.point[1]" :r="p.r" :fill="p.color" :fill-opacity="p.opacity" />
+        <path
+          v-if="p.d && p.isStroke"
+          :d="p.d"
+          fill="none"
+          :stroke="p.color"
+          :stroke-width="p.size"
+          :stroke-opacity="p.opacity"
+          :stroke-linecap="p.linecap"
+          :stroke-linejoin="p.linejoin"
+          :stroke-miterlimit="p.miterlimit"
+          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+          class="gm-live-path"
+        />
+        <path
+          v-else-if="p.d"
+          :d="p.d"
+          :fill="p.color"
+          :fill-opacity="p.opacity"
+          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+          class="gm-live-path"
+        />
+        <rect
+          v-else-if="p.hiRect"
+          :x="p.hiRect.x"
+          :y="p.hiRect.y"
+          :width="p.hiRect.w"
+          :height="p.hiRect.h"
+          :rx="p.hiRect.rx"
+          :fill="p.color"
+          :fill-opacity="p.opacity"
+          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+        />
+        <circle
+          v-else
+          :cx="p.point[0]"
+          :cy="p.point[1]"
+          :r="p.r"
+          :fill="p.color"
+          :fill-opacity="p.opacity"
+          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+        />
       </template>
     </svg>
 

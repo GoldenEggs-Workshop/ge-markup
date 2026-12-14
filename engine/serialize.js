@@ -10,6 +10,7 @@ import {
   strokePath,
 } from './geometry.js'
 import { PEN_BY_ID } from './pens.js'
+import { renderPencilRunToPngDataUrl } from '../utils/pencilCanvas.js'
 
 function graphiteFilterDefs() {
   const box = 'x="-2%" y="-2%" width="104%" height="104%" color-interpolation-filters="sRGB"'
@@ -111,6 +112,7 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
   let background = 'transparent'
   let includeText = false
   let fallbackTextColor = '#111111'
+  let rasterizePencil = true
 
   if (widthOrBoard && typeof widthOrBoard === 'object') {
     width = Number(widthOrBoard.w) || 0
@@ -119,6 +121,7 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
       background = heightOrOpts.background ?? 'transparent'
       includeText = Boolean(heightOrOpts.includeText)
       fallbackTextColor = heightOrOpts.fallbackTextColor || '#111111'
+      if (heightOrOpts.rasterizePencil === false) rasterizePencil = false
     } else if (typeof heightOrOpts === 'string') {
       background = heightOrOpts
     }
@@ -130,9 +133,44 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
 
   const list = Array.isArray(strokes) ? strokes : []
   const layers = eraseLayers(list)
+  let usedVectorPencilFilter = false
+
+  const renderInkIndices = (indices) => {
+    const parts = []
+    let idx = 0
+    while (idx < indices.length) {
+      const st = list[indices[idx]]
+      if (rasterizePencil && st?.pen === 'pencil') {
+        const run = []
+        while (idx < indices.length && list[indices[idx]]?.pen === 'pencil') {
+          run.push(list[indices[idx]])
+          idx++
+        }
+        const img = renderPencilRunToPngDataUrl(run, width, height)
+        if (img) {
+          parts.push(
+            `<image href="${img.href}" x="${img.x}" y="${img.y}" width="${img.w}" height="${img.h}" preserveAspectRatio="none"/>`,
+          )
+        } else {
+          usedVectorPencilFilter = true
+          for (const pStroke of run) {
+            const m = strokeMarkup(pStroke)
+            if (m) parts.push(m)
+          }
+        }
+        continue
+      }
+      if (st?.pen === 'pencil') usedVectorPencilFilter = true
+      const m = strokeMarkup(st)
+      if (m) parts.push(m)
+      idx++
+    }
+    return parts.join('')
+  }
+
   const body = layers
     .map((layer, i) => {
-      const ink = layer.ink.map((n) => strokeMarkup(list[n])).filter(Boolean).join('')
+      const ink = renderInkIndices(layer.ink)
       if (!ink) return ''
       if (!layer.erasers.length) return ink
       const id = `e${i}`
@@ -146,8 +184,7 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
     })
     .join('')
 
-  const hasPencil = list.some((s) => s && !s.erase && s.pen === 'pencil')
-  const defs = hasPencil ? `<defs>${graphiteFilterDefs()}</defs>` : ''
+  const defs = usedVectorPencilFilter ? `<defs>${graphiteFilterDefs()}</defs>` : ''
   const texts = includeText ? textMarkup(list, fallbackTextColor) : ''
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${defs}${backgroundMarkup(background, width, height)}${body}${texts}</svg>`
 }

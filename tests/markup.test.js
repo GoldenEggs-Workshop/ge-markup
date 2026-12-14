@@ -25,6 +25,7 @@ import {
 } from '../engine/index.js'
 import { adaptColorForTheme, adaptStrokeForTheme, colorOf, DARK_INK, LIGHT_INK } from '../utils/colors.js'
 import { clusters, inkCount, isTextStroke, layerColor } from '../utils/clusters.js'
+import { resolveStrokePoints } from '../utils/anchors.js'
 import { createStrokeFilter } from '../utils/oneEuro.js'
 
 test('four distinct pens cover graphite tilt pencil, pressure pen, uniform fineliner, and multiply highlighter', () => {
@@ -336,6 +337,24 @@ test('hit-testing, clustering, rekeying, and colorOf work deterministically', ()
   const c1 = colorOf('alice')
   const c2 = colorOf('alice', [c1])
   assert.notEqual(c1, c2)
+
+  // resolveStrokePoints must preserve pencil tilt (p[3]) and azimuth (p[4]) on cross-screen scaling & DOM anchor shift
+  const tiltedPencil = {
+    id: 99,
+    pen: 'pencil',
+    color: '#111111',
+    size: 3,
+    opacity: 1,
+    points: [
+      [100, 50, 0.4, 0.85, 1.25],
+      [200, 100, 0.5, 0.9, -0.75],
+    ],
+  }
+  const scaled = resolveStrokePoints(tiltedPencil, { w: 1000, h: 500 }, { w: 500, h: 250 }, null)
+  assert.deepEqual(scaled.points, [
+    [50, 25, 0.4, 0.85, 1.25],
+    [100, 50, 0.5, 0.9, -0.75],
+  ])
 })
 
 test('package contains zero React imports and zero native browser pickers or dialogs', () => {

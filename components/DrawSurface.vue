@@ -192,7 +192,7 @@ function ignoreEvent(e) {
     return false
   }
   // Time-windowed palm rejection: ignore stray finger/palm touches while Apple Pencil is active or recently hovering.
-  return e.pointerType === 'touch' && Date.now() - lastPenTs < 2500
+  return e.pointerType === 'touch' && Date.now() - lastPenTs < 900
 }
 
 // Read stylus tilt (0..90 deg from vertical) & azimuth (radians) from BOTH Pointer Events Level 3
@@ -248,8 +248,6 @@ function getMotionSamples(e) {
   const deduped = []
   for (let i = 0; i < batch.length; i++) {
     const ev = batch[i]
-    const ts = ev.timeStamp || 0
-    if (ts > 0 && lastRawTs > 0 && ts < lastRawTs - 0.5) continue
     if (Math.hypot(ev.clientX - lastRawClientX, ev.clientY - lastRawClientY) < 0.25) continue
     let seen = false
     for (let j = 0; j < recentRawPts.length; j++) {
@@ -274,7 +272,11 @@ function getMotionSamples(e) {
     deduped.push(ev)
   }
 
-  if (deduped.length <= 1) return deduped
+  // Never drop a genuinely moving pointer event if Safari coalesced filtering emptied the batch.
+  if (deduped.length === 0) {
+    return frameDist >= 0.4 ? [e] : []
+  }
+  if (deduped.length === 1) return deduped
 
   let minTs = Infinity
   let maxTs = -Infinity
@@ -1012,9 +1014,17 @@ function onPointerDown(e) {
   activePointer = e.pointerId
   activePointerType = e.pointerType || ''
   lastActiveTs = Date.now()
-  try {
-    svgEl.value?.setPointerCapture(e.pointerId)
-  } catch {}
+  lastRawClientX = e.clientX
+  lastRawClientY = e.clientY
+  lastRawTs = e.timeStamp || performance.now()
+  recentRawPts = [{ x: e.clientX, y: e.clientY }]
+  // Only capture pointer for desktop mouse; iOS/iPadOS WebKit sporadically fires lostpointercapture or
+  // stalls touch/pen pointermove on <svg> when setPointerCapture() is invoked during pointerdown.
+  if (e.pointerType === 'mouse') {
+    try {
+      svgEl.value?.setPointerCapture(e.pointerId)
+    } catch {}
+  }
   const { x, y } = toBoard(e.clientX, e.clientY)
 
   if (props.tool.kind === 'eraser') {
@@ -1033,10 +1043,6 @@ function onPointerDown(e) {
   pencilStampedCount = 0
   pencilLastMid = null
   pencilFullRedrawLive = false
-  lastRawClientX = e.clientX
-  lastRawClientY = e.clientY
-  lastRawTs = e.timeStamp || performance.now()
-  recentRawPts = [{ x: e.clientX, y: e.clientY }]
   hiCursorDeg = 0
   hiHasMoved = false
   strokeFilter.reset()
@@ -1106,6 +1112,10 @@ function onPointerMove(e) {
       updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
       if (props.tool.kind === 'eraser' && !erasingNow) scheduleHoverErasePreview()
     }
+    return
+  }
+  if (e.pointerType === 'mouse' && e.buttons === 0) {
+    endGesture(e)
     return
   }
   lastActiveTs = Date.now()
@@ -1220,6 +1230,7 @@ function endGesture(e) {
   if (erasingNow) {
     erasingNow = false
     lastErasePt = null
+    recentRawPts = []
     const ids = [...erasingIdSet]
     clearEraseVisuals()
     if (ids.length) emit('erase', ids)
@@ -1280,15 +1291,17 @@ function endGesture(e) {
   emit('commit', committed)
 }
 
-function onPointerLeave(e) {
+function onPointerLeave() {
   lastHoverTilt = 0
   lastHoverAzimuth = null
-  hiCursorDeg = 0
-  hiHasMoved = false
+  if (!drawingNow) {
+    hiCursorDeg = 0
+    hiHasMoved = false
+  }
   updateCursorDom(0, 0, false)
   setHoverEraseDom(null)
-  // On iPadOS, pointerleave can fire transiently during pointer capture — only end if no buttons are pressed.
-  if (!e || e.buttons === 0) endGesture(e)
+  // Never end an active stroke on pointerleave — iOS/iPadOS Safari fires transient pointerleave on
+  // touch/pen moves near toolbars or edges; window pointerup/pointercancel/blur handle completion reliably.
 }
 
 // Critical iPadOS Safari defense: non-passive touchstart/touchmove preventDefault stops native text-selection
@@ -1439,7 +1452,6 @@ const wrapStyle = computed(() => {
       @pointermove="onPointerMove"
       @pointerup="endGesture"
       @pointercancel="endGesture"
-      @lostpointercapture="endGesture"
       @pointerleave="onPointerLeave"
       @selectstart.prevent
       @contextmenu.prevent

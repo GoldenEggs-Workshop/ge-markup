@@ -619,3 +619,76 @@ export function safeCanvasDpr(boardW, boardH) {
   const maxDpr = Math.sqrt(14_000_000 / area)
   return Math.max(0.5, Math.min(raw, maxDpr))
 }
+
+/**
+ * Render a batch of pencil strokes onto a tightly cropped high-DPI PNG data URL using the exact same
+ * Canvas 2D graphite + paper-tooth engine as the live canvas, so exported SVG/PNG matches 1:1.
+ * Returns null in headless / non-DOM environments (where toSvg falls back to SVG filter markup).
+ */
+export function renderPencilRunToPngDataUrl(strokes, boardW, boardH) {
+  if (typeof document === 'undefined' || !Array.isArray(strokes) || !strokes.length || !boardW || !boardH) {
+    return null
+  }
+  let sMinX = Infinity
+  let sMinY = Infinity
+  let sMaxX = -Infinity
+  let sMaxY = -Infinity
+  let maxSize = 3
+  for (let i = 0; i < strokes.length; i++) {
+    const st = strokes[i]
+    if (st?.size > maxSize) maxSize = st.size
+    const pts = st?.points
+    if (!Array.isArray(pts)) continue
+    for (let j = 0; j < pts.length; j++) {
+      const px = pts[j][0]
+      const py = pts[j][1]
+      if (px < sMinX) sMinX = px
+      if (py < sMinY) sMinY = py
+      if (px > sMaxX) sMaxX = px
+      if (py > sMaxY) sMaxY = py
+    }
+  }
+  if (sMinX === Infinity) return null
+
+  const pad = Math.ceil(Math.max(maxSize * 4.2, 42))
+  const bx = Math.max(0, Math.floor(sMinX - pad))
+  const by = Math.max(0, Math.floor(sMinY - pad))
+  const bx2 = Math.min(boardW, Math.ceil(sMaxX + pad))
+  const by2 = Math.min(boardH, Math.ceil(sMaxY + pad))
+  const bw = bx2 - bx
+  const bh = by2 - by
+  if (bw <= 0 || bh <= 0) return null
+
+  const dpr = Math.max(1, Math.min(2, Math.sqrt(10_000_000 / Math.max(1, bw * bh))))
+  const cw = Math.max(1, Math.round(bw * dpr))
+  const ch = Math.max(1, Math.round(bh * dpr))
+
+  const raw = document.createElement('canvas')
+  const temp = document.createElement('canvas')
+  const out = document.createElement('canvas')
+  raw.width = temp.width = out.width = cw
+  raw.height = temp.height = out.height = ch
+  const rawCtx = raw.getContext('2d')
+  const tempCtx = temp.getContext('2d')
+  const outCtx = out.getContext('2d')
+  if (!rawCtx || !tempCtx || !outCtx) return null
+  outCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+  for (let i = 0; i < strokes.length; i++) {
+    const st = strokes[i]
+    if (!st?.points?.length) continue
+    const shifted = {
+      ...st,
+      points: st.points.map(([x, y, ...rest]) => [x - bx, y - by, ...rest]),
+    }
+    drawPencilStrokeBuffered(raw, rawCtx, temp, tempCtx, outCtx, dpr, bw, bh, shifted, 1)
+  }
+
+  try {
+    const href = out.toDataURL('image/png')
+    if (!href || !href.startsWith('data:image/png')) return null
+    return { href, x: bx, y: by, w: bw, h: bh }
+  } catch {
+    return null
+  }
+}
