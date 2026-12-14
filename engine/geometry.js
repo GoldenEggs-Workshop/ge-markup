@@ -15,16 +15,53 @@ export function rekeyStrokes(strokes) {
   return (Array.isArray(strokes) ? strokes : []).map((s, i) => ({ ...s, id: -(i + 1) }))
 }
 
+// C1-smooth midpoint Quadratic Bezier closed contour serializer (zero straight-line polygon jaggies!).
 export function getSvgPathFromStroke(rings) {
   let d = ''
   for (const ring of rings) {
-    if (ring.length < 3) continue
-    d += `M${round1(ring[0][0])},${round1(ring[0][1])}`
-    for (let i = 1; i < ring.length; i++) {
-      d += `L${round1(ring[i][0])},${round1(ring[i][1])}`
+    const len = ring.length
+    if (len < 3) continue
+    const last = ring[len - 1]
+    const first = ring[0]
+    d += `M${round1((last[0] + first[0]) / 2)},${round1((last[1] + first[1]) / 2)}`
+    for (let i = 0; i < len; i++) {
+      const a = ring[i]
+      const b = ring[(i + 1) % len]
+      d += `Q${round1(a[0])},${round1(a[1])} ${round1((a[0] + b[0]) / 2)},${round1((a[1] + b[1]) / 2)}`
     }
     d += 'Z'
   }
+  return d
+}
+
+// Smooth Quadratic Bezier centerline path for uniform-width pens (fineliner & highlighter).
+export function centerlinePath(points, streamline = 0.5) {
+  if (!Array.isArray(points) || points.length < 2) return ''
+  const t = 0.25 + (1 - streamline) * 0.75
+  const pts = [[points[0][0], points[0][1]]]
+  for (let i = 1; i < points.length; i++) {
+    const p = pts[pts.length - 1]
+    const x = p[0] + (points[i][0] - p[0]) * t
+    const y = p[1] + (points[i][1] - p[1]) * t
+    if (Math.hypot(x - p[0], y - p[1]) >= 0.45 || i === points.length - 1) {
+      pts.push([x, y])
+    }
+  }
+  if (pts.length < 2) return ''
+  if (pts.length === 2) {
+    return `M${round1(pts[0][0])},${round1(pts[0][1])}L${round1(pts[1][0])},${round1(pts[1][1])}`
+  }
+  let d = `M${round1(pts[0][0])},${round1(pts[0][1])}`
+  const m0x = (pts[0][0] + pts[1][0]) / 2
+  const m0y = (pts[0][1] + pts[1][1]) / 2
+  d += `L${round1(m0x)},${round1(m0y)}`
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i][0] + pts[i + 1][0]) / 2
+    const my = (pts[i][1] + pts[i + 1][1]) / 2
+    d += `Q${round1(pts[i][0])},${round1(pts[i][1])} ${round1(mx)},${round1(my)}`
+  }
+  const end = pts[pts.length - 1]
+  d += `L${round1(end[0])},${round1(end[1])}`
   return d
 }
 

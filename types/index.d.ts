@@ -88,6 +88,7 @@ export declare const SITE_SWATCHES_DARK: string[]
 export declare const IMAGE_SWATCHES: string[]
 
 export declare function getStroke(raw: StrokePoint[], options?: Record<string, unknown>): number[][][]
+export declare function centerlinePath(points: StrokePoint[], streamline?: number): string
 export declare function strokePath(pen: string, size: number, points: StrokePoint[], isComplete?: boolean, shape?: MarkupStroke['shape']): string
 export declare function dotRadius(size: number): number
 export declare function polylinePath(points: StrokePoint[]): string

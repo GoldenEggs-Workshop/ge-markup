@@ -1,8 +1,8 @@
 // Four genuinely distinct annotation pens for @goldeneggs/markup:
-//   - pencil:     textured graphite grain + real pressure + stylus tilt shading
-//   - pen:        smooth pressure-sensitive ink pen (hardware pressure + mouse velocity fallback)
-//   - fineliner:  strictly uniform technical pen (zero pressure variation, constant width)
-//   - highlighter: chisel-tip multiply highlighter that never obscures underlying text
+//   - pencil:      physical Canvas 2D micro-graphite particle brush + pressure + tilt shading (>50 deg ONLY)
+//   - pen:         smooth single-contour Quadratic Bezier pressure-sensitive ink (NO tilt)
+//   - fineliner:   razor-smooth Quadratic Bezier centerline uniform technical pen (NO pressure, NO tilt)
+//   - highlighter: silky Quadratic Bezier chisel multiply highlighter (NO pressure, NO tilt)
 
 const contrast = (t) => t * t * (3 - 2 * t)
 const stylusEase = (t) => Math.pow(Math.max(0, Math.min(1, t)), 0.85)
@@ -19,8 +19,9 @@ export const PENS = [
     key: 'c',
     sizes: [1.5, 3, 5, 7.5, 11],
     defaultSize: 3,
-    defaultOpacity: 0.9,
+    defaultOpacity: 0.92,
     texture: 'graphite',
+    supportsTilt: true,
     tiltSpread: 3.8,
     tiltMinSide: 9.5,
     options: (size, { realPressure = false } = {}) => ({
@@ -29,7 +30,7 @@ export const PENS = [
       streamline: realPressure ? 0.35 : 0.46,
       simulatePressure: !realPressure,
       easing: realPressure ? stylusEase : contrast,
-      variance: 0.9,
+      variance: 0.4,
       tiltSpread: 3.8,
       tiltMinSide: 9.5,
     }),
@@ -42,13 +43,14 @@ export const PENS = [
     sizes: [2, 3.5, 5, 8, 13],
     defaultSize: 5,
     defaultOpacity: 1,
+    renderKind: 'fill',
     options: (size, { realPressure = false } = {}) => ({
       size,
-      thinning: realPressure ? 0.72 : 0.45,
-      streamline: realPressure ? 0.42 : 0.5,
+      thinning: realPressure ? 0.68 : 0.42,
+      streamline: realPressure ? 0.48 : 0.54,
       simulatePressure: !realPressure,
       easing: realPressure ? stylusEase : contrast,
-      variance: realPressure ? 0.12 : 0.25,
+      variance: 0,
     }),
   },
   {
@@ -59,6 +61,8 @@ export const PENS = [
     sizes: [1.5, 2.5, 3.5, 5, 7],
     defaultSize: 2.5,
     defaultOpacity: 1,
+    renderKind: 'stroke',
+    linecap: 'round',
     ignorePressure: true,
     options: (size) => ({
       size,
@@ -78,11 +82,13 @@ export const PENS = [
     defaultOpacity: 0.72,
     defaultColor: '#fff01f',
     blend: 'multiply',
+    renderKind: 'stroke',
+    linecap: 'butt',
     ignorePressure: true,
     options: (size) => ({
       size,
       thinning: 0,
-      streamline: 0.6,
+      streamline: 0.58,
       simulatePressure: false,
       flatEnds: true,
     }),

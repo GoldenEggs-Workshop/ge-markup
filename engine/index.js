@@ -11,6 +11,7 @@ export {
 export { getStroke } from './freehand.js'
 export {
   buildHitEntry,
+  centerlinePath,
   distSqPointToSegment,
   dotRadius,
   eraseLayers,

@@ -1,5 +1,6 @@
 // Serialize freehand strokes (and optional text notes) to standalone SVG markup.
 import {
+  centerlinePath,
   dotRadius,
   eraseLayers,
   pencilEffectiveOpacity,
@@ -36,16 +37,33 @@ function esc(value) {
 function strokeMarkup(stroke) {
   const preset = PEN_BY_ID[stroke.pen] || PEN_BY_ID.pen
   const style = preset.blend === 'multiply' ? ' style="mix-blend-mode:multiply"' : ''
+  const size = stroke.size || preset.defaultSize || 4
+  const color = esc(stroke.color || '#111111')
+
+  // Uniform-width pens (fineliner & highlighter) export as clean C1-smooth Quadratic Bezier centerlines.
+  if (preset.renderKind === 'stroke') {
+    const opacity = stroke.opacity ?? preset.defaultOpacity ?? 1
+    const d = centerlinePath(stroke.points, preset.id === 'highlighter' ? 0.58 : 0.55)
+    if (d) {
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${size}" stroke-opacity="${opacity}" stroke-linecap="${preset.linecap || 'round'}" stroke-linejoin="round"${style}/>`
+    }
+    if (stroke.points?.length) {
+      const [x, y] = stroke.points[0]
+      return `<circle cx="${x}" cy="${y}" r="${dotRadius(size)}" fill="${color}" fill-opacity="${opacity}"${style}/>`
+    }
+    return ''
+  }
+
   const isGraphite = preset.texture === 'graphite'
   const isShading = isGraphite && strokeAvgTilt(stroke) > 0.22
   const filter = isGraphite ? ` filter="url(#${isShading ? 'gm-graphite-shade' : 'gm-graphite'})"` : ''
   const opacity = isGraphite ? pencilEffectiveOpacity(stroke) : (stroke.opacity ?? 1)
-  const paint = `fill="${esc(stroke.color || '#111111')}" fill-opacity="${opacity}"${style}${filter}`
-  const d = strokePath(stroke.pen, stroke.size || 4, stroke.points, true, stroke.shape)
+  const paint = `fill="${color}" fill-opacity="${opacity}"${style}${filter}`
+  const d = strokePath(stroke.pen, size, stroke.points, true, stroke.shape)
   if (d) return `<path d="${d}" ${paint}/>`
   if (stroke.points?.length) {
     const [x, y] = stroke.points[0]
-    return `<circle cx="${x}" cy="${y}" r="${dotRadius(stroke.size || 4)}" ${paint}/>`
+    return `<circle cx="${x}" cy="${y}" r="${dotRadius(size)}" ${paint}/>`
   }
   return ''
 }

@@ -23,6 +23,7 @@ export {
 
 export {
   buildHitEntry,
+  centerlinePath,
   distSqPointToSegment,
   dotRadius,
   eraseLayers,

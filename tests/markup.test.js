@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   buildHitEntry,
+  centerlinePath,
   dotRadius,
   eraseLayers,
   ERASER_SIZES,
@@ -22,6 +23,7 @@ import {
 } from '../engine/index.js'
 import { adaptColorForTheme, adaptStrokeForTheme, colorOf, DARK_INK, LIGHT_INK } from '../utils/colors.js'
 import { clusters, inkCount, isTextStroke, layerColor } from '../utils/clusters.js'
+import { createStrokeFilter } from '../utils/oneEuro.js'
 
 test('four distinct pens cover graphite tilt pencil, pressure pen, uniform fineliner, and multiply highlighter', () => {
   assert.deepEqual(
@@ -153,6 +155,39 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   assert.equal(nearestPresetIndex(PEN_BY_ID.pen.sizes, 5), 2)
   assert.equal(stepPresetSize(PEN_BY_ID.pen.sizes, 5, 1), PEN_BY_ID.pen.sizes[3])
   assert.equal(stepPresetSize(PEN_BY_ID.pen.sizes, PEN_BY_ID.pen.sizes[0], -1), PEN_BY_ID.pen.sizes[0])
+
+  // Pen produces a single C1-smooth Quadratic Bezier closed contour (no disconnected L trapezoids)
+  assert.ok(heavyPen.includes('Q'), 'pen outline should use smooth Quadratic Bezier curves')
+  assert.equal((heavyPen.match(/Z/g) || []).length, 1, 'pen outline should be a single continuous closed contour')
+
+  // Fineliner & highlighter render as smooth Quadratic Bezier centerlines with round vs flat caps
+  const fineCenter = centerlinePath([
+    [0, 0, 0.5],
+    [25, 12, 0.5],
+    [60, 4, 0.5],
+    [95, 22, 0.5],
+  ])
+  assert.ok(fineCenter.includes('Q'))
+  const fineSvg = toSvg(
+    [{ id: 11, pen: 'fineliner', color: '#111111', size: 2.5, opacity: 1, points: [[0, 0, 0.5], [25, 12, 0.5], [60, 4, 0.5]] }],
+    200,
+    100,
+  )
+  assert.ok(fineSvg.includes('fill="none"') && fineSvg.includes('stroke-linecap="round"'))
+  const hiSvg = toSvg(
+    [{ id: 12, pen: 'highlighter', color: '#fff01f', size: 26, opacity: 0.72, points: [[0, 0, 0.5], [30, 0, 0.5], [70, 0, 0.5]] }],
+    200,
+    100,
+  )
+  assert.ok(hiSvg.includes('fill="none"') && hiSvg.includes('stroke-linecap="butt"'))
+
+  // One-Euro adaptive filter damps slow jitter while tracking fast sweeps
+  const oe = createStrokeFilter()
+  const p0 = oe.filter(100, 100, 0.5, 10)
+  const p1 = oe.filter(102, 100, 0.5, 18) // tiny 2px jitter
+  assert.ok(p1.x > p0.x && p1.x < 102, 'slow jitter should be damped')
+  const pFast = oe.filter(260, 100, 0.8, 26) // fast 160px jump
+  assert.ok(pFast.x > 220, 'fast movement should track with low lag')
 
   // SVG export includes graphite grain filter when pencil strokes exist
   const pencilSvg = toSvg([{ id: 10, pen: 'pencil', color: '#111111', size: 3, opacity: 0.85, points: [[0, 0, 0.5], [30, 10, 0.5]] }], 200, 100)

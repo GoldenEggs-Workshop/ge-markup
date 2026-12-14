@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  centerlinePath,
   dotRadius,
   eraseLayers,
   nextId,
@@ -12,6 +13,7 @@ import {
   strokePath,
 } from '../engine/index.js'
 import { isPaleHex } from '../utils/colors.js'
+import { createStrokeFilter } from '../utils/oneEuro.js'
 import { drawPencilStroke, safeCanvasDpr, stampPencilSegment } from '../utils/pencilCanvas.js'
 
 const props = defineProps({
@@ -55,7 +57,11 @@ function cachedStrokePath(st) {
   if (!Array.isArray(pts)) return ''
   const prev = pathCache.get(pts)
   if (prev && prev.pen === st.pen && prev.size === st.size) return prev.d
-  const d = strokePath(st.pen, st.size || 4, pts, true, st.shape)
+  const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
+  const d =
+    preset.renderKind === 'stroke'
+      ? centerlinePath(pts, preset.id === 'highlighter' ? 0.58 : 0.55)
+      : strokePath(st.pen, st.size || 4, pts, true, st.shape)
   pathCache.set(pts, { pen: st.pen, size: st.size, d })
   return d
 }
@@ -119,6 +125,7 @@ let cachedMetric = null
 let canvasDpr = 1
 let canvasW = 0
 let canvasH = 0
+const strokeFilter = createStrokeFilter({ minCutoff: 3.0, beta: 0.06, dCutoff: 4.0 })
 
 function refreshMetric() {
   const el = svgEl.value
@@ -221,7 +228,8 @@ function emitStylusThrottled(info) {
 }
 
 function makePoint(x, y, stylus) {
-  if (stylus.tilt > 0) {
+  // Strictly pencil-only tilt (>50 deg); pen, fineliner, and highlighter never carry tilt.
+  if (props.tool.pen === 'pencil' && stylus.tilt > 0) {
     return stylus.azimuth !== null
       ? [x, y, stylus.pressure, stylus.tilt, stylus.azimuth]
       : [x, y, stylus.pressure, stylus.tilt]
@@ -345,7 +353,11 @@ function clearLiveDom() {
     liveRaf = 0
   }
   liveDirty = false
-  livePathEl.value?.setAttribute('d', '')
+  if (livePathEl.value) {
+    livePathEl.value.setAttribute('d', '')
+    livePathEl.value.setAttribute('stroke', 'none')
+    livePathEl.value.setAttribute('fill', 'none')
+  }
   liveDotEl.value?.setAttribute('r', '0')
 }
 
@@ -357,7 +369,7 @@ function renderLiveDom() {
   const size = props.tool.size || preset.defaultSize
   const color = props.tool.color || '#111111'
 
-  // Pencil renders incrementally in O(1) on the Canvas 2D graphite brush engine!
+  // Pencil renders incrementally in O(1) on the Canvas 2D micro-graphite particle engine!
   if (preset.texture === 'graphite') {
     const ctx = getPencilCtx()
     if (!ctx) return
@@ -372,10 +384,10 @@ function renderLiveDom() {
       redrawPencilCanvas()
       pencilCarry = 0
       if (pointsBuf.length === 1) {
-        stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0)
+        stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0, 0)
       } else {
         for (let i = 1; i < pointsBuf.length; i++) {
-          pencilCarry = stampPencilSegment(ctx, pointsBuf[i - 1], pointsBuf[i], opts, pencilCarry)
+          pencilCarry = stampPencilSegment(ctx, pointsBuf[i - 1], pointsBuf[i], opts, pencilCarry, i)
         }
       }
       pencilStampedCount = pointsBuf.length
@@ -383,7 +395,7 @@ function renderLiveDom() {
       return
     }
     if (pencilStampedCount === 0) {
-      stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0)
+      stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0, 0)
       pencilStampedCount = 1
     }
     while (pencilStampedCount < pointsBuf.length) {
@@ -393,6 +405,7 @@ function renderLiveDom() {
         pointsBuf[pencilStampedCount],
         opts,
         pencilCarry,
+        pencilStampedCount,
       )
       pencilStampedCount++
     }
@@ -400,19 +413,45 @@ function renderLiveDom() {
     return
   }
 
-  // Vector pens (pen, fineliner, highlighter) render directly onto SVG live path element.
+  const opacity = String(props.tool.opacity ?? preset.defaultOpacity)
+  const blend = preset.blend === 'multiply' ? 'multiply' : ''
+  const pathNode = livePathEl.value
+  const dotNode = liveDotEl.value
+
+  // Uniform-width pens (fineliner & highlighter) render as C1-smooth Quadratic Bezier centerlines.
+  if (preset.renderKind === 'stroke') {
+    const d = centerlinePath(pointsBuf, preset.id === 'highlighter' ? 0.58 : 0.55)
+    if (d && pathNode) {
+      pathNode.setAttribute('d', d)
+      pathNode.setAttribute('fill', 'none')
+      pathNode.setAttribute('stroke', color)
+      pathNode.setAttribute('stroke-width', String(size))
+      pathNode.setAttribute('stroke-opacity', opacity)
+      pathNode.setAttribute('stroke-linecap', preset.linecap || 'round')
+      pathNode.setAttribute('stroke-linejoin', 'round')
+      pathNode.style.mixBlendMode = blend
+      dotNode?.setAttribute('r', '0')
+    } else if (dotNode && pointsBuf.length) {
+      pathNode?.setAttribute('d', '')
+      dotNode.setAttribute('cx', String(pointsBuf[0][0]))
+      dotNode.setAttribute('cy', String(pointsBuf[0][1]))
+      dotNode.setAttribute('r', String(dotRadius(size)))
+      dotNode.setAttribute('fill', color)
+      dotNode.setAttribute('fill-opacity', opacity)
+      dotNode.style.mixBlendMode = blend
+    }
+    return
+  }
+
+  // Variable-width pressure pen renders as a single closed Quadratic Bezier contour.
   const shape = {
     ...(props.tool.shape || {}),
     simulatePressure: preset.ignorePressure ? false : !realPressure,
   }
   const d = strokePath(preset.id, size, pointsBuf, false, shape)
-  const opacity = String(props.tool.opacity ?? preset.defaultOpacity)
-  const blend = preset.blend === 'multiply' ? 'multiply' : ''
-
-  const pathNode = livePathEl.value
-  const dotNode = liveDotEl.value
   if (d && pathNode) {
     pathNode.setAttribute('d', d)
+    pathNode.setAttribute('stroke', 'none')
     pathNode.setAttribute('fill', color)
     pathNode.setAttribute('fill-opacity', opacity)
     pathNode.style.mixBlendMode = blend
@@ -587,10 +626,12 @@ function onPointerDown(e) {
   pencilCarry = 0
   pencilStampedCount = 0
   pencilFullRedrawLive = false
+  strokeFilter.reset()
   const stylus = extractStylus(e)
   if (stylus.hasRealPressure) realPressure = true
   if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
-  pointsBuf = [makePoint(x, y, stylus)]
+  const f = strokeFilter.filter(x, y, stylus.pressure, e.timeStamp || performance.now())
+  pointsBuf = [makePoint(f.x, f.y, { ...stylus, pressure: f.pressure })]
   scheduleLiveDom()
   emitLiveThrottled(pointsBuf)
 }
@@ -663,7 +704,7 @@ function onPointerMove(e) {
       const run = runPoints(straight.anchor, tip, stylus.pressure)
       pointsBuf = [
         ...straight.settled,
-        ...(stylus.tilt > 0
+        ...(props.tool.pen === 'pencil' && stylus.tilt > 0
           ? run.map(([rx, ry, rp]) =>
               stylus.azimuth !== null ? [rx, ry, rp, stylus.tilt, stylus.azimuth] : [rx, ry, rp, stylus.tilt],
             )
@@ -675,10 +716,11 @@ function onPointerMove(e) {
     }
 
     straight = null
+    const f = strokeFilter.filter(pt.x, pt.y, stylus.pressure, ev.timeStamp || e.timeStamp || performance.now())
     const last = pointsBuf[pointsBuf.length - 1]
-    const minDist = stylus.tilt > 0.05 ? 2.6 : 1.8
-    if (last && Math.hypot(pt.x - last[0], pt.y - last[1]) < minDist) continue
-    pointsBuf.push(makePoint(pt.x, pt.y, stylus))
+    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.2 : 1.4) : 1.5
+    if (last && Math.hypot(f.x - last[0], f.y - last[1]) < minDist) continue
+    pointsBuf.push(makePoint(f.x, f.y, { ...stylus, pressure: f.pressure }))
     changed = true
   }
 
@@ -768,11 +810,15 @@ const renderedLayers = computed(() => {
         .map((i) => {
           const st = all[i]
           const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
+          const isStroke = preset.renderKind === 'stroke'
           return {
             id: st.id ?? i,
             d: cachedStrokePath(st),
-            fill: st.color || '#111111',
-            opacity: st.opacity ?? 1,
+            isStroke,
+            size: st.size || preset.defaultSize || 4,
+            linecap: preset.linecap || 'round',
+            color: st.color || '#111111',
+            opacity: st.opacity ?? preset.defaultOpacity ?? 1,
             blend: preset.blend === 'multiply',
             dot: st.points?.length ? { x: st.points[0][0], y: st.points[0][1], r: dotRadius(st.size || 4) } : null,
           }
@@ -803,6 +849,7 @@ const wrapStyle = computed(() => {
       width="100%"
       height="100%"
       :viewBox="`0 0 ${board.w} ${board.h}`"
+      shape-rendering="geometricPrecision"
       class="gm-surface"
       :style="{
         pointerEvents: disabled ? 'none' : undefined,
@@ -854,10 +901,22 @@ const wrapStyle = computed(() => {
 
               <template v-for="s in layer.ink" :key="s.id">
                 <path
-                  v-if="s.d"
+                  v-if="s.d && s.isStroke"
                   :ref="(el) => bindStrokeEl(s.id, el)"
                   :d="s.d"
-                  :fill="s.fill"
+                  fill="none"
+                  :stroke="s.color"
+                  :stroke-width="s.size"
+                  :stroke-opacity="s.opacity"
+                  :stroke-linecap="s.linecap"
+                  stroke-linejoin="round"
+                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                />
+                <path
+                  v-else-if="s.d"
+                  :ref="(el) => bindStrokeEl(s.id, el)"
+                  :d="s.d"
+                  :fill="s.color"
                   :fill-opacity="s.opacity"
                   :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
                 />
@@ -867,7 +926,7 @@ const wrapStyle = computed(() => {
                   :cx="s.dot.x"
                   :cy="s.dot.y"
                   :r="s.dot.r"
-                  :fill="s.fill"
+                  :fill="s.color"
                   :fill-opacity="s.opacity"
                   :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
                 />
