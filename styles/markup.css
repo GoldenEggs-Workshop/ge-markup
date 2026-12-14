@@ -161,6 +161,11 @@
   --tool-collar: #101013;
 }
 
+:where(.gm-dock),
+:where(.gm-dock) * {
+  touch-action: manipulation;
+}
+
 :where(.gm-dock) *,
 :where(.gm-dock) *::before,
 :where(.gm-dock) *::after {

@@ -150,6 +150,7 @@ onBeforeUnmount(() => {
     class="gm-dock"
     :data-theme="theme"
     :data-placement="placement"
+    @dblclick.prevent
   >
     <div class="gm-toolbar-wrap" :data-placement="placement">
       <MorphBar

@@ -361,6 +361,7 @@ test('package contains zero React imports and zero native browser pickers or dia
   assert.equal(/@media\s*\(\s*hover\s*:\s*hover\s*\)/.test(css), false)
   assert.ok(css.includes("[data-hover='pen']"))
   assert.ok(css.includes('.gm-pen-key'))
+  assert.ok(css.includes('touch-action: manipulation'))
   assert.equal(css.includes('.gm-tip'), false)
 
   assert.deepEqual(bad, [])
