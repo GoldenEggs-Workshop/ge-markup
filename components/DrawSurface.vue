@@ -125,7 +125,7 @@ let cachedMetric = null
 let canvasDpr = 1
 let canvasW = 0
 let canvasH = 0
-const strokeFilter = createStrokeFilter({ minCutoff: 3.0, beta: 0.06, dCutoff: 4.0 })
+const strokeFilter = createStrokeFilter({ minCutoff: 1.8, beta: 0.015, dCutoff: 2.5 })
 
 function refreshMetric() {
   const el = svgEl.value
@@ -719,7 +719,7 @@ function onPointerMove(e) {
     straight = null
     const f = strokeFilter.filter(pt.x, pt.y, stylus.pressure, ev.timeStamp || e.timeStamp || performance.now())
     const last = pointsBuf[pointsBuf.length - 1]
-    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.2 : 1.4) : 1.5
+    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.6) : 2.0
     if (last && Math.hypot(f.x - last[0], f.y - last[1]) < minDist) continue
     pointsBuf.push(makePoint(f.x, f.y, { ...stylus, pressure: f.pressure }))
     changed = true

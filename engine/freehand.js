@@ -1,6 +1,6 @@
 // Pure-JS continuous single-contour variable-width freehand outline generator.
-// Produces one clean closed boundary loop (left hull + end cap + right hull + start cap)
-// ready for C1-smooth midpoint Quadratic Bezier serialization — zero jagged trapezoids!
+// Includes corner-preserving spatial Gaussian stabilization (eliminates iPad Apple Pencil
+// capacitive-grid diagonal wobble!) + single continuous closed contour for C1 Quadratic Bezier paths.
 
 const FAST = 28
 const RESPONSE_DISTANCE = 14
@@ -18,6 +18,89 @@ function lerpAngle(a, b, f) {
   return a + diff * f
 }
 
+/**
+ * Uniform arc-length resampling + multi-pass corner-preserving spatial Gaussian smoothing.
+ * Eliminates periodic Apple Pencil diagonal digitizer wobble while pinning endpoints & keeping sharp corners crisp.
+ */
+export function stabilizePoints(points, { step = 3.2, passes = 6 } = {}) {
+  if (!Array.isArray(points) || points.length < 3) return points || []
+
+  // 1. Uniform spatial resampling along arc length
+  const resampled = [points[0]]
+  let carry = 0
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]
+    const b = points[i]
+    const seg = dist(a, b)
+    if (seg < 0.001) continue
+    let d = step - carry
+    while (d <= seg) {
+      const f = d / seg
+      const aP = a[2] >= 0 ? a[2] : 0.5
+      const bP = b[2] >= 0 ? b[2] : 0.5
+      const aT = a[3] > 0 ? a[3] : 0
+      const bT = b[3] > 0 ? b[3] : 0
+      const aAz = typeof a[4] === 'number' ? a[4] : null
+      const bAz = typeof b[4] === 'number' ? b[4] : null
+      const pt = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, aP + (bP - aP) * f]
+      const t = aT + (bT - aT) * f
+      if (t > 0) {
+        pt.push(t)
+        const az = lerpAngle(aAz, bAz, f)
+        if (az !== null) pt.push(az)
+      }
+      resampled.push(pt)
+      d += step
+    }
+    carry = seg - (d - step)
+  }
+  const tail = points[points.length - 1]
+  if (dist(resampled[resampled.length - 1], tail) > 0.4) {
+    resampled.push(tail)
+  }
+  if (resampled.length < 3) return resampled
+
+  // 2. Corner-preserving spatial Gaussian smoothing (endpoints pinned)
+  let cur = resampled
+  for (let pass = 0; pass < passes; pass++) {
+    const next = new Array(cur.length)
+    next[0] = cur[0]
+    next[cur.length - 1] = cur[cur.length - 1]
+    for (let i = 1; i < cur.length - 1; i++) {
+      const p0 = cur[i - 1]
+      const p1 = cur[i]
+      const p2 = cur[i + 1]
+      // Check macro chord (+/-3 samples ~ 10px) so real corners stay sharp while small digitizer wiggles smooth fully
+      const mPrev = cur[Math.max(0, i - 3)]
+      const mNext = cur[Math.min(cur.length - 1, i + 3)]
+      const dx1 = p1[0] - mPrev[0]
+      const dy1 = p1[1] - mPrev[1]
+      const dx2 = mNext[0] - p1[0]
+      const dy2 = mNext[1] - p1[1]
+      const l1 = Math.hypot(dx1, dy1)
+      const l2 = Math.hypot(dx2, dy2)
+      let w = 0.56
+      if (l1 > 4 && l2 > 4) {
+        const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
+        if (dot < 0.25) w = 0.1
+      }
+      const keep = 1 - w
+      const half = w * 0.5
+      const sx = p0[0] * half + p1[0] * keep + p2[0] * half
+      const sy = p0[1] * half + p1[1] * keep + p2[1] * half
+      const sp = (p0[2] ?? 0.5) * 0.25 + (p1[2] ?? 0.5) * 0.5 + (p2[2] ?? 0.5) * 0.25
+      if (p1.length > 3) {
+        const st = (p0[3] ?? 0) * 0.25 + (p1[3] ?? 0) * 0.5 + (p2[3] ?? 0) * 0.25
+        next[i] = p1.length > 4 ? [sx, sy, sp, st, p1[4]] : [sx, sy, sp, st]
+      } else {
+        next[i] = [sx, sy, sp]
+      }
+    }
+    cur = next
+  }
+  return cur
+}
+
 function disc(cx, cy, r) {
   const steps = Math.max(12, Math.min(28, Math.ceil(Math.PI / Math.acos(Math.max(-1, 1 - 0.18 / Math.max(1, r))))))
   const ring = []
@@ -28,74 +111,22 @@ function disc(cx, cy, r) {
   return ring
 }
 
-function walk(points, streamline, step) {
-  const t = 0.18 + (1 - streamline) * 0.82
-  const smooth = [points[0]]
-  for (let i = 1; i < points.length; i++) {
-    const p = smooth[smooth.length - 1]
-    const pTilt = p[3] ?? 0
-    const cTilt = points[i][3] ?? 0
-    const pAz = typeof p[4] === 'number' ? p[4] : null
-    const cAz = typeof points[i][4] === 'number' ? points[i][4] : null
-    smooth.push([
-      p[0] + (points[i][0] - p[0]) * t,
-      p[1] + (points[i][1] - p[1]) * t,
-      points[i][2],
-      pTilt + (cTilt - pTilt) * 0.4,
-      lerpAngle(pAz, cAz, 0.4),
-    ])
-  }
-  const speed = [0]
-  for (let i = 1; i < smooth.length; i++) speed.push(dist(smooth[i], smooth[i - 1]))
-
+function walk(points, step) {
+  const stabilized = points.length >= 3 ? stabilizePoints(points, { step: Math.max(3.0, step), passes: 6 }) : points
   const out = []
   let along = 0
-  out.push({
-    p: [smooth[0][0], smooth[0][1]],
-    pressure: smooth[0][2] >= 0 ? smooth[0][2] : 0.5,
-    tilt: smooth[0][3] > 0 ? smooth[0][3] : 0,
-    azimuth: typeof smooth[0][4] === 'number' ? smooth[0][4] : null,
-    speed: speed[0],
-    along: 0,
-  })
-  let carry = 0
-  for (let i = 1; i < smooth.length; i++) {
-    const a = smooth[i - 1]
-    const b = smooth[i]
-    const seg = dist(a, b)
-    if (seg < 0.001) continue
-    let d = step - carry
-    while (d <= seg) {
-      const f = d / seg
-      along += step
-      const aTilt = a[3] > 0 ? a[3] : 0
-      const bTilt = b[3] > 0 ? b[3] : 0
-      const aAz = typeof a[4] === 'number' ? a[4] : null
-      const bAz = typeof b[4] === 'number' ? b[4] : null
-      const aP = a[2] >= 0 ? a[2] : 0.5
-      const bP = b[2] >= 0 ? b[2] : 0.5
-      out.push({
-        p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f],
-        pressure: aP + (bP - aP) * f,
-        tilt: aTilt + (bTilt - aTilt) * f,
-        azimuth: lerpAngle(aAz, bAz, f),
-        speed: speed[i],
-        along,
-      })
-      d += step
-    }
-    carry = seg - (d - step)
-  }
-  const last = smooth[smooth.length - 1]
-  const tail = out[out.length - 1]
-  if (dist(tail.p, last) > 0.25) {
+  for (let i = 0; i < stabilized.length; i++) {
+    const cur = stabilized[i]
+    const prev = i > 0 ? stabilized[i - 1] : cur
+    const seg = i > 0 ? dist(cur, prev) : 0
+    along += seg
     out.push({
-      p: [last[0], last[1]],
-      pressure: last[2] >= 0 ? last[2] : 0.5,
-      tilt: last[3] > 0 ? last[3] : 0,
-      azimuth: typeof last[4] === 'number' ? last[4] : null,
-      speed: speed[speed.length - 1],
-      along: tail.along + dist(tail.p, last),
+      p: [cur[0], cur[1]],
+      pressure: cur[2] >= 0 ? cur[2] : 0.5,
+      tilt: cur[3] > 0 ? cur[3] : 0,
+      azimuth: typeof cur[4] === 'number' ? cur[4] : null,
+      speed: seg,
+      along,
     })
   }
   return out
@@ -129,7 +160,6 @@ export function getStroke(raw, options = {}) {
   const {
     size = 16,
     thinning = 0.5,
-    streamline = 0.5,
     easing = (t) => t,
     simulatePressure = true,
     taperStart = 0,
@@ -142,8 +172,8 @@ export function getStroke(raw, options = {}) {
 
   if (size <= 0 || !raw || raw.length === 0) return []
   const nib = size / 2
-  const step = Math.max(1.6, Math.min(3.8, nib * 0.65))
-  const pts = walk(raw, streamline, step)
+  const step = Math.max(2.6, Math.min(4.2, nib * 0.7))
+  const pts = walk(raw, step)
 
   if (pts.length === 1) {
     const tilt = Math.max(0, Math.min(1, pts[0].tilt || 0))
@@ -190,9 +220,9 @@ export function getStroke(raw, options = {}) {
     radius[i] = r
   }
 
-  // Smooth radius envelope to prevent abrupt pressure bulges
-  const win = Math.max(1, Math.min(4, Math.round(nib / step)))
-  for (let pass = 0; pass < 2; pass++) {
+  // Smooth radius envelope to eliminate pressure beads & thickness lumps
+  const win = 2
+  for (let pass = 0; pass < 3; pass++) {
     const src = radius.slice()
     for (let i = 0; i < radius.length; i++) {
       let sum = 0
@@ -220,7 +250,6 @@ export function getStroke(raw, options = {}) {
 
   for (let i = 0; i < radius.length; i++) radius[i] = Math.max(MIN_RADIUS, radius[i])
 
-  // Compute unit tangents along the spine
   const n = pts.length
   const left = []
   const right = []
@@ -248,7 +277,6 @@ export function getStroke(raw, options = {}) {
     const nx = -ty
     const ny = tx
 
-    // Check for sharp direction reversals (hairpin corners) and add clean rounded corner wrap
     if (i > 0 && i < n - 1) {
       const dx1 = pCurr[0] - pPrev[0]
       const dy1 = pCurr[1] - pPrev[1]
@@ -263,7 +291,6 @@ export function getStroke(raw, options = {}) {
           const a1 = Math.atan2(dy1, dx1)
           const a2 = Math.atan2(dy2, dx2)
           if (cross > 0) {
-            // Turning toward +normal (left inside, right outside)
             const fromA = a1 - Math.PI / 2
             let sweep = a2 - Math.PI / 2 - fromA
             while (sweep < 0) sweep += Math.PI * 2
@@ -272,7 +299,6 @@ export function getStroke(raw, options = {}) {
             left.push([pCurr[0] + nx * r * 0.45, pCurr[1] + ny * r * 0.45])
             continue
           } else {
-            // Turning toward -normal (right inside, left outside)
             const fromA = a1 + Math.PI / 2
             let sweep = a2 + Math.PI / 2 - fromA
             while (sweep > 0) sweep -= Math.PI * 2
@@ -289,13 +315,11 @@ export function getStroke(raw, options = {}) {
     right.push([pCurr[0] - nx * r, pCurr[1] - ny * r])
   }
 
-  // Assemble ONE single continuous closed contour: startCap -> left -> endCap -> reversed right
   const contour = []
   const first = pts[0].p
   const second = pts[1].p
   const startAngle = Math.atan2(second[1] - first[1], second[0] - first[0])
   if (!flatEnds) {
-    // Sweep around start cap from right[0] (startAngle - PI/2) through back (startAngle - PI) to left[0] (startAngle - 3PI/2)
     pushArc(contour, first[0], first[1], radius[0], startAngle - Math.PI / 2, -Math.PI, 8)
   }
 
@@ -305,7 +329,6 @@ export function getStroke(raw, options = {}) {
   const penult = pts[n - 2].p
   const endAngle = Math.atan2(last[1] - penult[1], last[0] - penult[0])
   if (!flatEnds) {
-    // Sweep around end cap from left[last] (endAngle + PI/2) through front (endAngle) to right[last] (endAngle - PI/2)
     pushArc(contour, last[0], last[1], radius[n - 1], endAngle + Math.PI / 2, -Math.PI, 8)
   }
 

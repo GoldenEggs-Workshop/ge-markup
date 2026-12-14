@@ -8,7 +8,7 @@ export {
   SIZE_LABELS,
   stepPresetSize,
 } from './pens.js'
-export { getStroke } from './freehand.js'
+export { getStroke, stabilizePoints } from './freehand.js'
 export {
   buildHitEntry,
   centerlinePath,

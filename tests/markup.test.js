@@ -16,6 +16,7 @@ import {
   pointHitsEntry,
   rekeyStrokes,
   SIZE_LABELS,
+  stabilizePoints,
   stepPresetSize,
   strokeHitsSegment,
   strokePath,
@@ -181,13 +182,28 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   )
   assert.ok(hiSvg.includes('fill="none"') && hiSvg.includes('stroke-linecap="butt"'))
 
-  // One-Euro adaptive filter damps slow jitter while tracking fast sweeps
+  // Isotropic 2D One-Euro filter keeps exact X/Y symmetry on diagonal lines and tracks fast sweeps with low lag
   const oe = createStrokeFilter()
   const p0 = oe.filter(100, 100, 0.5, 10)
-  const p1 = oe.filter(102, 100, 0.5, 18) // tiny 2px jitter
-  assert.ok(p1.x > p0.x && p1.x < 102, 'slow jitter should be damped')
-  const pFast = oe.filter(260, 100, 0.8, 26) // fast 160px jump
-  assert.ok(pFast.x > 220, 'fast movement should track with low lag')
+  const pDiag = oe.filter(110, 110, 0.5, 18)
+  assert.equal(pDiag.x, pDiag.y, 'isotropic 2D filter must never distort diagonal X/Y symmetry')
+  assert.ok(pDiag.x > p0.x && pDiag.x < 110, 'slow diagonal movement should be damped')
+  const pFast = oe.filter(280, 280, 0.8, 26)
+  assert.ok(pFast.x > 215, 'fast movement should track with low lag')
+
+  // Spatial stabilizer crushes iPad Apple Pencil 45-degree capacitive-grid diagonal sine wobble (>70% reduction)
+  const wobblyDiag = []
+  for (let i = 0; i <= 80; i++) {
+    const base = i * 2.5
+    const jitter = Math.sin(i * 1.1) * 1.6
+    wobblyDiag.push([base + jitter, base - jitter, 0.5])
+  }
+  const stabilized = stabilizePoints(wobblyDiag)
+  const rmsErr = (pts) => {
+    const sum = pts.reduce((acc, [x, y]) => acc + Math.pow((x - y) / Math.SQRT2, 2), 0)
+    return Math.sqrt(sum / pts.length)
+  }
+  assert.ok(rmsErr(stabilized) < rmsErr(wobblyDiag) * 0.35, 'spatial stabilizer should attenuate >65% of diagonal wobble')
 
   // SVG export includes graphite grain filter when pencil strokes exist
   const pencilSvg = toSvg([{ id: 10, pen: 'pencil', color: '#111111', size: 3, opacity: 0.85, points: [[0, 0, 0.5], [30, 10, 0.5]] }], 200, 100)

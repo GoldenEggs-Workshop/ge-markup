@@ -1,5 +1,5 @@
 // Geometry, SVG path conversion, eraser layer partitioning, and hit-testing utilities.
-import { getStroke } from './freehand.js'
+import { getStroke, stabilizePoints } from './freehand.js'
 import { PEN_BY_ID } from './pens.js'
 
 const round1 = (n) => Math.round(n * 10) / 10
@@ -35,18 +35,10 @@ export function getSvgPathFromStroke(rings) {
 }
 
 // Smooth Quadratic Bezier centerline path for uniform-width pens (fineliner & highlighter).
-export function centerlinePath(points, streamline = 0.5) {
+// Runs corner-preserving spatial stabilization to eliminate iPad Apple Pencil diagonal grid wobble!
+export function centerlinePath(points) {
   if (!Array.isArray(points) || points.length < 2) return ''
-  const t = 0.25 + (1 - streamline) * 0.75
-  const pts = [[points[0][0], points[0][1]]]
-  for (let i = 1; i < points.length; i++) {
-    const p = pts[pts.length - 1]
-    const x = p[0] + (points[i][0] - p[0]) * t
-    const y = p[1] + (points[i][1] - p[1]) * t
-    if (Math.hypot(x - p[0], y - p[1]) >= 0.45 || i === points.length - 1) {
-      pts.push([x, y])
-    }
-  }
+  const pts = points.length >= 3 ? stabilizePoints(points, { step: 3.2, passes: 6 }) : points
   if (pts.length < 2) return ''
   if (pts.length === 2) {
     return `M${round1(pts[0][0])},${round1(pts[0][1])}L${round1(pts[1][0])},${round1(pts[1][1])}`
