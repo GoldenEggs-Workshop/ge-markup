@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
                 :data-active="tool.color?.toLowerCase() === c.toLowerCase() ? '' : undefined"
                 :style="{ background: c }"
                 :aria-label="`颜色 ${c}`"
-                v-bind="hoverBind(`sw:${c}`, c.toUpperCase())"
+                v-bind="hoverListeners"
                 @click="pickSwatch(c)"
               >
                 <svg
@@ -564,7 +564,7 @@ onBeforeUnmount(() => {
                   :data-active="isOpacityActive(op) ? '' : undefined"
                   :aria-checked="isOpacityActive(op)"
                   :aria-label="`不透明度 ${Math.round(op * 100)}%`"
-                  v-bind="hoverBind(`op:${op}`, `不透明度 ${Math.round(op * 100)}%`)"
+                  v-bind="hoverListeners"
                   @click="pickOpacityPreset(op)"
                 >
                   {{ Math.round(op * 100) }}%

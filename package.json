@@ -1,6 +1,6 @@
 {
   "name": "@goldeneggs/markup",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Lightweight, pure Vue 3 collaborative annotation & markup overlay (freehand strokes, text notes, DOM anchors, peer cursors, SVG export)",
   "type": "module",
   "license": "MIT",
