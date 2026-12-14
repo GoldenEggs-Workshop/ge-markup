@@ -1,16 +1,20 @@
 // @goldeneggs/markup — Pure Vue 3 collaborative annotation & markup library
+import BarSlider from './components/BarSlider.vue'
 import DrawSurface from './components/DrawSurface.vue'
 import MarkupCanvas from './components/MarkupCanvas.vue'
 import MarkupToolbar from './components/MarkupToolbar.vue'
+import MorphBar from './components/MorphBar.vue'
 import PeerCursors from './components/PeerCursors.vue'
 import PenIcon from './components/PenIcon.vue'
 import StrokeAuthorPill from './components/StrokeAuthorPill.vue'
 import TextNotesLayer from './components/TextNotesLayer.vue'
 
 export {
+  BarSlider,
   DrawSurface,
   MarkupCanvas,
   MarkupToolbar,
+  MorphBar,
   PeerCursors,
   PenIcon,
   StrokeAuthorPill,
@@ -55,9 +59,11 @@ export { clusters, formatShortTime, inkCount, isTextStroke, layerColor } from '.
 export { useDrawing } from './utils/useDrawing.js'
 
 const COMPONENTS = {
+  BarSlider,
   DrawSurface,
   MarkupCanvas,
   MarkupToolbar,
+  MorphBar,
   PeerCursors,
   PenIcon,
   StrokeAuthorPill,

@@ -30,7 +30,8 @@ export function getSvgPathFromStroke(rings) {
 
 export function strokePath(pen, size, points, isComplete = true, shape = undefined) {
   const preset = PEN_BY_ID[pen] || PEN_BY_ID.pen
-  const opts = preset.options(size)
+  const realPressure = shape?.simulatePressure === false
+  const opts = preset.options(size, { realPressure })
   const outline = getStroke(points, {
     ...opts,
     ...(shape?.simulatePressure === undefined ? null : { simulatePressure: shape.simulatePressure }),

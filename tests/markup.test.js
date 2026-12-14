@@ -16,10 +16,37 @@ import {
 import { adaptColorForTheme, adaptStrokeForTheme, colorOf, DARK_INK, LIGHT_INK } from '../utils/colors.js'
 import { clusters, inkCount, isTextStroke, layerColor } from '../utils/clusters.js'
 
-test('pen presets expose all 7 Chinese-named tools', () => {
-  assert.equal(PENS.length, 7)
-  assert.equal(PEN_BY_ID.pen.name, '签字笔')
+test('pen presets stay streamlined with pen + highlighter and respond to real hardware pressure', () => {
+  assert.equal(PENS.length, 2)
+  assert.equal(PEN_BY_ID.pen.name, '画笔')
+  assert.equal(PEN_BY_ID.highlighter.name, '荧光笔')
   assert.equal(PEN_BY_ID.highlighter.blend, 'multiply')
+
+  const lightPath = strokePath(
+    'pen',
+    10,
+    [
+      [0, 0, 0.15],
+      [40, 0, 0.15],
+      [80, 0, 0.15],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  const heavyPath = strokePath(
+    'pen',
+    10,
+    [
+      [0, 0, 0.95],
+      [40, 0, 0.95],
+      [80, 0, 0.95],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  assert.ok(lightPath.startsWith('M'))
+  assert.ok(heavyPath.startsWith('M'))
+  assert.notEqual(lightPath, heavyPath)
 })
 
 test('strokePath generates closed SVG polygon paths for points and single dots', () => {
@@ -31,7 +58,7 @@ test('strokePath generates closed SVG polygon paths for points and single dots',
   assert.ok(pathStr.startsWith('M'))
   assert.ok(pathStr.endsWith('Z'))
 
-  const dotPath = strokePath('fineliner', 4, [[15, 15, 0.5]])
+  const dotPath = strokePath('pen', 4, [[15, 15, 0.5]])
   assert.ok(dotPath.startsWith('M'))
   assert.equal(dotRadius(6), 3)
 })
@@ -40,7 +67,7 @@ test('eraseLayers partitions ink runs and attaches subsequent erasers only', () 
   const strokes = [
     { id: 1, pen: 'pen', size: 6, color: '#111', opacity: 1, points: [[0, 0, 0.5], [20, 20, 0.5]] },
     { id: 2, pen: 'pen', size: 20, color: '#000', opacity: 1, points: [[5, 5, 0.5], [15, 15, 0.5]], erase: true },
-    { id: 3, pen: 'marker', size: 12, color: '#e5484d', opacity: 1, points: [[30, 30, 0.5], [50, 50, 0.5]] },
+    { id: 3, pen: 'highlighter', size: 24, color: '#fff01f', opacity: 0.72, points: [[30, 30, 0.5], [50, 50, 0.5]] },
   ]
   const layers = eraseLayers(strokes)
   assert.equal(layers.length, 2)

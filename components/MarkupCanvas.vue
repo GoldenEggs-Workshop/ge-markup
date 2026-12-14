@@ -51,7 +51,7 @@ const props = defineProps({
   clearToken: { type: Number, default: 0 },
 })
 
-const emit = defineEmits(['change', 'update:editing', 'cursor', 'stroke-live', 'stroke-commit', 'clear'])
+const emit = defineEmits(['change', 'update:editing', 'cursor', 'stroke-live', 'stroke-commit', 'clear', 'stylus'])
 
 const layersEl = ref(null)
 const drawing = useDrawing(props.initialStrokes)
@@ -512,6 +512,7 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
         @commit="onSurfaceCommit"
         @live="onSurfaceLive"
         @cursor="onSurfaceCursor"
+        @stylus="emit('stylus', $event)"
       />
     </div>
 

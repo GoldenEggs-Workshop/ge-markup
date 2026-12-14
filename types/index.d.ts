@@ -1,6 +1,6 @@
 import type { DefineComponent, Plugin } from 'vue'
 
-export type PenId = 'pencil' | 'pen' | 'fineliner' | 'marker' | 'highlighter' | 'brush' | 'fountain'
+export type PenId = 'pen' | 'highlighter'
 
 export type StrokePoint = [number, number, number]
 

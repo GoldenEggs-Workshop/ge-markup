@@ -9,14 +9,14 @@ const props = defineProps({
   background: { type: String, default: 'transparent' },
   tool: {
     type: Object,
-    default: () => ({ kind: 'pen', pen: 'pen', color: '#111111', size: 6, opacity: 1 }),
+    default: () => ({ kind: 'pen', pen: 'pen', color: '#111111', size: 5, opacity: 1 }),
   },
   showBrushCursor: { type: Boolean, default: true },
   disabled: { type: Boolean, default: false },
   theme: { type: String, default: 'light' },
 })
 
-const emit = defineEmits(['commit', 'live', 'cursor'])
+const emit = defineEmits(['commit', 'live', 'cursor', 'stylus'])
 
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
 const svgEl = ref(null)
@@ -49,7 +49,17 @@ function toBoard(clientX, clientY) {
 function ignoreEvent(e) {
   if (props.disabled) return true
   if (e.pointerType === 'pen') sawPen = true
+  // Palm rejection: once a stylus is detected, ignore accidental finger touch events.
   return e.pointerType === 'touch' && sawPen
+}
+
+function detectStylusPressure(e) {
+  if (e.pointerType !== 'pen') return false
+  if (typeof e.pressure === 'number' && e.pressure > 0 && e.pressure !== 0.5) {
+    realPressure = true
+    return true
+  }
+  return realPressure
 }
 
 function buildStroke(pts, id = nextId()) {
@@ -68,7 +78,7 @@ function buildStroke(pts, id = nextId()) {
     id,
     pen: props.tool.pen || 'pen',
     color: props.tool.color || '#111111',
-    size: props.tool.size || 6,
+    size: props.tool.size || 5,
     opacity: props.tool.opacity ?? 1,
     points: pts,
     shape: { ...(props.tool.shape || {}), simulatePressure: !realPressure },
@@ -106,7 +116,11 @@ function onPointerDown(e) {
   drawingNow = true
   straight = null
   realPressure = false
-  const p = [x, y, e.pressure || 0.5]
+  if (detectStylusPressure(e)) {
+    emit('stylus', { pressure: e.pressure, tiltX: e.tiltX || 0, tiltY: e.tiltY || 0 })
+  }
+  const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5
+  const p = [x, y, pressure]
   pointsBuf = [p]
   current.value = [p]
   emitLiveThrottled(pointsBuf)
@@ -121,40 +135,55 @@ function onPointerMove(e) {
   }
   emitCursorThrottled(x, y, e.buttons > 0)
   if (!drawingNow || e.pointerId !== activePointer) return
-  if (e.pointerType === 'pen' && e.pressure > 0 && e.pressure !== 0.5) {
-    realPressure = true
-  }
-  const pts = pointsBuf
-  const pressure = e.pressure || 0.5
-  if (e.shiftKey) {
-    if (!straight) {
-      straight = {
-        anchor: pts[pts.length - 1] ?? [x, y, pressure],
-        heading: null,
-        settled: pts,
+
+  // Use getCoalescedEvents for 120Hz/240Hz Apple Pencil & graphics tablet fidelity.
+  const batch = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
+  const samples = batch.length ? batch : [e]
+
+  let changed = false
+  for (const ev of samples) {
+    if (detectStylusPressure(ev)) {
+      emit('stylus', { pressure: ev.pressure, tiltX: ev.tiltX || 0, tiltY: ev.tiltY || 0 })
+    }
+    const pt = toBoard(ev.clientX, ev.clientY)
+    const pressure = ev.pointerType === 'pen' && ev.pressure > 0 ? ev.pressure : 0.5
+    const pts = pointsBuf
+
+    if (e.shiftKey) {
+      if (!straight) {
+        straight = {
+          anchor: pts[pts.length - 1] ?? [pt.x, pt.y, pressure],
+          heading: null,
+          settled: pts,
+        }
       }
+      const dx = pt.x - straight.anchor[0]
+      const dy = pt.y - straight.anchor[1]
+      if (straight.heading === null) {
+        if (Math.hypot(dx, dy) < 16) continue
+        straight.heading = (Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * Math.PI) / 4
+      }
+      const cos = Math.cos(straight.heading)
+      const sin = Math.sin(straight.heading)
+      const along = dx * cos + dy * sin
+      const tip = [straight.anchor[0] + cos * along, straight.anchor[1] + sin * along, pressure]
+      pointsBuf = [...straight.settled, ...runPoints(straight.anchor, tip, pressure)]
+      changed = true
+      continue
     }
-    const dx = x - straight.anchor[0]
-    const dy = y - straight.anchor[1]
-    if (straight.heading === null) {
-      if (Math.hypot(dx, dy) < 16) return
-      straight.heading = (Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * Math.PI) / 4
-    }
-    const cos = Math.cos(straight.heading)
-    const sin = Math.sin(straight.heading)
-    const along = dx * cos + dy * sin
-    const tip = [straight.anchor[0] + cos * along, straight.anchor[1] + sin * along, pressure]
-    pointsBuf = [...straight.settled, ...runPoints(straight.anchor, tip, pressure)]
+
+    straight = null
+    const last = pts[pts.length - 1]
+    const minDist = realPressure ? 0.8 : 1.1
+    if (last && Math.hypot(pt.x - last[0], pt.y - last[1]) < minDist) continue
+    pointsBuf = [...pts, [pt.x, pt.y, pressure]]
+    changed = true
+  }
+
+  if (changed) {
     current.value = pointsBuf
     emitLiveThrottled(pointsBuf)
-    return
   }
-  straight = null
-  const last = pts[pts.length - 1]
-  if (last && Math.hypot(x - last[0], y - last[1]) < 1.1) return
-  pointsBuf = [...pts, [x, y, pressure]]
-  current.value = pointsBuf
-  emitLiveThrottled(pointsBuf)
 }
 
 function endGesture(e) {
@@ -205,7 +234,7 @@ const liveEraserCut = computed(() => {
 const livePenPath = computed(() => {
   if (props.tool.kind !== 'pen' || !current.value.length) return null
   const penId = props.tool.pen || 'pen'
-  const size = props.tool.size || 6
+  const size = props.tool.size || 5
   const d = strokePath(penId, size, current.value, false, {
     ...(props.tool.shape || {}),
     simulatePressure: !realPressure,
@@ -232,7 +261,7 @@ const cursorOnDark = computed(() => {
   return props.theme === 'dark'
 })
 
-const cursorRadius = computed(() => Math.max((props.tool.size || 6) / 2, 3.5))
+const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
 </script>
 
 <template>
@@ -358,6 +387,7 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 6) / 2, 3.5))
         </template>
       </g>
 
+      <!-- Crisp Apple-style brush / eraser cursor -->
       <g
         v-if="!disabled && showBrushCursor && lastHover"
         :opacity="overBoard ? 1 : 0"
@@ -370,25 +400,30 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 6) / 2, 3.5))
           :cy="lastHover.y"
           :r="cursorRadius"
           fill="none"
-          stroke="rgba(255,255,255,0.82)"
-          stroke-width="2.4"
+          stroke="rgba(255,255,255,0.92)"
+          stroke-width="3"
         />
         <circle
           :cx="lastHover.x"
           :cy="lastHover.y"
           :r="cursorRadius"
-          :fill="tool.kind === 'eraser' ? 'rgba(255,255,255,0.16)' : 'none'"
-          :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
-          stroke-width="1.2"
-          :stroke-dasharray="tool.kind === 'eraser' ? '3 2.5' : undefined"
+          :fill="tool.kind === 'eraser' ? (cursorOnDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)') : 'none'"
+          :stroke="cursorOnDark ? 'rgba(255,255,255,0.78)' : 'rgba(0,0,0,0.62)'"
+          stroke-width="1"
         />
-        <circle
-          v-if="tool.kind === 'pen'"
-          :cx="lastHover.x"
-          :cy="lastHover.y"
-          r="1.5"
-          :fill="tool.color || '#111111'"
-        />
+        <template v-if="tool.kind === 'eraser'">
+          <path
+            v-if="!cursorOnDark"
+            :d="`M${lastHover.x - 3} ${lastHover.y}h6M${lastHover.x} ${lastHover.y - 3}v6`"
+            stroke="rgba(255,255,255,0.9)"
+            stroke-width="2.5"
+          />
+          <path
+            :d="`M${lastHover.x - 3} ${lastHover.y}h6M${lastHover.x} ${lastHover.y - 3}v6`"
+            :stroke="cursorOnDark ? 'rgba(255,255,255,0.78)' : 'rgba(0,0,0,0.62)'"
+            stroke-width="1"
+          />
+        </template>
       </g>
     </g>
   </svg>

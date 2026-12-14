@@ -9,8 +9,16 @@ const twoCol = ref(false)
 const showPeerDemo = ref(true)
 const showCollaborator = ref(true)
 const narrow = ref(typeof window !== 'undefined' ? window.innerWidth < 720 : false)
+const stylusPressure = ref(null)
+let stylusTimer = null
 const toastMsg = ref('')
 let toastTimer = null
+
+function onStylus(info) {
+  stylusPressure.value = Math.round((info?.pressure || 0) * 100)
+  clearTimeout(stylusTimer)
+  stylusTimer = setTimeout(() => (stylusPressure.value = null), 2000)
+}
 
 function showToast(msg) {
   toastMsg.value = msg
@@ -95,9 +103,9 @@ const docPeerLayer = {
     },
     {
       id: -203,
-      pen: 'marker',
+      pen: 'pen',
       color: '#16a34a',
-      size: 10,
+      size: 8,
       opacity: 0.9,
       points: [
         [52, 342, 0.5],
@@ -283,10 +291,10 @@ const cards = [
 <template>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge">ge-markup v0.1.0</span>
+      <span class="brand-badge">ge-markup v0.2.0</span>
       <div>
         <div class="brand-title">@goldeneggs/markup 交互演示</div>
-        <div class="brand-sub">纯 Vue 3 · 零 React · 7 种手绘笔具 · 原生全中文悬浮工具栏</div>
+        <div class="brand-sub">纯 Vue 3 · Studio 变形胶囊 · 立体笔具 · 真实压感支持</div>
       </div>
     </div>
 
@@ -320,10 +328,14 @@ const cards = [
   <main class="main-wrap">
     <div class="hint-bar">
       <div>
-        <strong>直接用鼠标 / 触控笔在下方区域作画</strong> · 当前共 <strong>{{ totalInkCount }}</strong> 条批注（悬停任意笔迹可看作者与高亮光晕）
+        <strong>直接用鼠标 / 压感笔在下方区域作画</strong> · 当前共 <strong>{{ totalInkCount }}</strong> 条批注
+        <span v-if="stylusPressure !== null" style="margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(34,197,94,0.14); color: #15803d; font-weight: 600">
+          压感笔接入 · 笔压 {{ stylusPressure }}%
+        </span>
       </div>
       <div class="hint-keys">
-        <span><kbd>C</kbd><kbd>P</kbd><kbd>F</kbd><kbd>M</kbd><kbd>H</kbd><kbd>B</kbd><kbd>G</kbd> 换笔</span>
+        <span><kbd>P</kbd> 画笔</span>
+        <span><kbd>H</kbd> 荧光笔</span>
         <span><kbd>E</kbd> 橡皮</span>
         <span><kbd>T</kbd> 文字</span>
         <span><kbd>[</kbd><kbd>]</kbd> 粗细</span>
@@ -383,6 +395,7 @@ const cards = [
         :clear-token="clearTokens.page"
         @change="onChange"
         @update:editing="editing = $event"
+        @stylus="onStylus"
       />
     </section>
 
@@ -453,7 +466,7 @@ const cards = [
     <section v-else ref="boardHostEl" class="freeboard-stage">
       <div v-if="!inkCount(myStrokes.board)" class="freeboard-watermark">
         <strong>自由手绘画板</strong>
-        <span>体验铅笔 / 签字笔 / 针管笔 / 马克笔 / 荧光笔 / 画刷 / 钢笔 · 按住 Shift 拉 45° 直线 · E 橡皮擦遮罩</span>
+        <span>画笔（支持 Apple Pencil / 数位板真实压感）· 荧光笔（正片叠底不遮字）· 橡皮擦遮罩 · 按住 Shift 拉 45° 直线</span>
       </div>
 
       <MarkupCanvas
@@ -473,6 +486,7 @@ const cards = [
         :clear-token="clearTokens.board"
         @change="onChange"
         @update:editing="editing = $event"
+        @stylus="onStylus"
       />
     </section>
   </main>
