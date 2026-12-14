@@ -93,7 +93,7 @@ onBeforeUnmount(() => {
   <div class="shell">
     <header class="topbar">
       <div class="top-left">
-        <span class="brand-badge">ge-markup v0.3.9</span>
+        <span class="brand-badge">ge-markup v0.3.10</span>
         <span class="stylus-slot" :class="{ active: !!stylusInfo }" aria-live="polite">
           <template v-if="stylusInfo">
             {{ stylusInfo.hovering ? `悬停 · 倾斜 ${String(stylusInfo.tilt).padStart(2, '0')}°` : `笔压 ${String(stylusInfo.pressure).padStart(3, ' ')}% · 倾斜 ${String(stylusInfo.tilt).padStart(2, '0')}°` }}

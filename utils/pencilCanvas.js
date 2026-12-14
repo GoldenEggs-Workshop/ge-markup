@@ -1,15 +1,15 @@
-// Apple PencilKit-grade Continuous Two-Buffer Soft-Core 2B + 1:1 Retina Micro-Grain Pencil Engine.
-// Eliminates all segment-boundary overlap & light-dark banding:
+// Apple PencilKit-grade Continuous Two-Buffer High-Contrast 2B Graphite + 1:1 Native-Pixel Paper-Tooth Engine.
+// Eliminates all segment-boundary overlap & light-dark banding, and stays unmistakably tactile pencil on BOTH
+// 1x PC monitors (scale = 1/dpr = 1.0 -> zero bilinear blur!) and 2x iPad Pro Retina displays (scale = 0.5):
 //   - Smooth midpoint Quadratic Bezier dabs stamp continuously onto an offscreen raw stroke buffer
 //     with strictly uniform arc-length step spacing (`carry` preserved seamlessly across segments).
 //   - Only the tiny dirty rectangle of newly stamped dabs is masked against ONE single continuous
-//     world-locked 1:1 Retina high-frequency sandpaper grain pattern onto the visible live pencil canvas.
+//     world-locked 1:1 native-pixel high-contrast sandpaper grain pattern onto the visible live pencil canvas.
 //   - Live textured graphite hover preview shares the exact tip/shade sprites & world-locked paper grain.
 //   - On pointerup, live canvas blits cleanly onto the committed canvas (100% bit-identical to full redraw).
 import { parseHexRgb } from './colors.js'
 
 const GRAIN_PX = 256
-const GRAIN_CSS = GRAIN_PX / 2 // 128 CSS px tile @ 2x Retina
 const TIP_SIZE = 48
 
 function hash2(x, y, seed) {
@@ -67,7 +67,7 @@ export function midpointPoint(a, b) {
 }
 
 export function uprightRadius(size, pCurve) {
-  return Math.max(1.45, (size || 3) * (0.54 + pCurve * 0.22))
+  return Math.max(1.6, (size || 3) * (0.58 + pCurve * 0.24))
 }
 
 export function shadeRadii(size, tilt) {
@@ -86,7 +86,9 @@ export function pencilStep(size, tilt = 0) {
   return Math.max(0.45, uprightRadius(size, 0.45) * 0.32)
 }
 
-// Single continuous 1:1 Retina high-frequency sandpaper paper-tooth tile (ZERO low-frequency blotches!).
+// Single continuous 1:1 native-pixel high-contrast 2B paper-tooth tile:
+//   - ~50% jet-black graphite paper ridges (alpha 0.94..1.00) -> rich dark writing!
+//   - ~20% open paper tooth valleys (alpha 0.03..0.18) -> unmistakable tactile dry-graphite texture vs fineliner!
 let grainCanvas = null
 const grainPatternMap = new WeakMap()
 
@@ -102,14 +104,17 @@ function ensureGrainCanvas() {
 
   for (let y = 0; y < GRAIN_PX; y++) {
     for (let x = 0; x < GRAIN_PX; x++) {
-      // Pure high-frequency fine sandpaper micro-grain (1-2 device px) — uniform across every 4x4 block.
+      // Multi-scale crisp dry paper tooth (1px micro-grit + 2px pores + 3.7px paper grain — reads clearly at 1x & 2x!)
       const grit = hash2(x, y, 41)
       const pore = periodicNoise(x, y, GRAIN_PX, 128, 83)
-      const tooth = periodicNoise(x, y, GRAIN_PX, 64, 157)
-      const v = grit * 0.52 + pore * 0.32 + tooth * 0.16
+      const tooth = periodicNoise(x, y, GRAIN_PX, 68, 157)
+      const v = grit * 0.42 + pore * 0.34 + tooth * 0.24
 
-      // Crisp paper valleys (alpha ~ 0.12) and rich paper peaks (alpha = 1.0) — ~74% average transmission
-      const a = v < 0.22 ? 0.12 : 0.12 + 0.88 * Math.pow((v - 0.22) / 0.78, 0.55)
+      let a
+      if (v < 0.34) a = 0.03 + (v / 0.34) * 0.12
+      else if (v < 0.53) a = 0.15 + Math.pow((v - 0.34) / 0.19, 0.85) * 0.79
+      else a = 0.94 + ((v - 0.53) / 0.47) * 0.06
+
       const idx = (y * GRAIN_PX + x) * 4
       d[idx] = 255
       d[idx + 1] = 255
@@ -122,22 +127,25 @@ function ensureGrainCanvas() {
   return grainCanvas
 }
 
-function getGrainPattern(ctx) {
+function getGrainPattern(ctx, dpr) {
+  const safeDpr = Math.max(0.5, dpr || 1)
   const cached = grainPatternMap.get(ctx)
-  if (cached) return cached
+  if (cached && Math.abs(cached.dpr - safeDpr) < 0.01) return cached.pat
   const gc = ensureGrainCanvas()
   if (!gc) return null
   const pat = ctx.createPattern(gc, 'repeat')
   if (pat && typeof DOMMatrix !== 'undefined' && typeof pat.setTransform === 'function') {
-    // 256x256 native pixels mapped into 128x128 CSS px -> razor-crisp 1:1 Retina micro-grain!
-    pat.setTransform(new DOMMatrix().scale(0.5, 0.5))
+    // CRITICAL: scale by 1/dpr so 1x PC monitors map 1:1 native pixels (zero bilinear blur!)
+    // and 2x Retina iPads map 0.5 CSS = 1:1 Retina pixels!
+    const inv = 1 / safeDpr
+    pat.setTransform(new DOMMatrix().scale(inv, inv))
   }
-  if (pat) grainPatternMap.set(ctx, pat)
+  if (pat) grainPatternMap.set(ctx, { dpr: safeDpr, pat })
   return pat
 }
 
 // Brush sprites cached per color:
-//   - tip:   rich solid-core 2B upright graphite tip (solid core r <= 0.52 + smooth velvety feather)
+//   - tip:   dark 2B core (r <= 0.44) + generous feathery dry-graphite rim so edges show authentic crumbly grain!
 //   - shade: soft Gaussian ellipse for broad tilted graphite shading (>50 deg)
 const tipCache = new Map()
 
@@ -156,7 +164,7 @@ function buildTipSprite(rgb) {
       const ny = (y - half) / half
       const r = Math.hypot(nx, ny)
       if (r >= 1) continue
-      const a = r <= 0.62 ? 1 : Math.pow((1 - r) / 0.38, 1.3)
+      const a = r <= 0.44 ? 1 : Math.pow((1 - r) / 0.56, 1.45)
       const idx = (y * TIP_SIZE + x) * 4
       d[idx] = rgb[0]
       d[idx + 1] = rgb[1]
@@ -255,13 +263,13 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
   rawCtx.globalCompositeOperation = 'source-over'
 
   if (dist < 0.05) {
-    const p = sim ? 0.65 : clamp(pr0, 0.02, 1)
+    const p = sim ? 0.58 : clamp(pr0, 0.02, 1)
     if (t0 > 0.02) {
       const pCurve = Math.pow(p, 0.55)
       const { rx, ry } = shadeRadii(size, t0)
       const angle = az0 !== null ? az0 : 0
       rawCtx.save()
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.22 + pCurve * 0.62), 0.16, 0.94)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.24 + pCurve * 0.62), 0.16, 0.94)
       rawCtx.translate(x0, y0)
       rawCtx.rotate(angle)
       rawCtx.drawImage(sprites.shade, -rx, -ry, rx * 2, ry * 2)
@@ -269,8 +277,8 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
       touch(x0, y0, Math.max(rx, ry) + 2)
     } else {
       const r = uprightRadius(size, Math.pow(p, 0.45))
-      const pDark = Math.pow(p, 0.72)
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.42 + pDark * 0.58), 0.34, 1)
+      const pDark = Math.pow(p, 0.65)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.45 + pDark * 0.55), 0.34, 1)
       rawCtx.drawImage(sprites.tip, x0 - r, y0 - r, r * 2, r * 2)
       touch(x0, y0, r + 2)
     }
@@ -297,19 +305,19 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
       const { rx, ry } = shadeRadii(size, tilt)
       const angle = az !== null ? az : dirAngle + Math.PI / 2
       rawCtx.save()
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.07 + pCurve * 0.48) * (1 - tilt * 0.08), 0.07, 0.66)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.09 + pCurve * 0.5) * (1 - tilt * 0.08), 0.08, 0.68)
       rawCtx.translate(x, y)
       rawCtx.rotate(angle)
       rawCtx.drawImage(sprites.shade, -rx, -ry, rx * 2, ry * 2)
       rawCtx.restore()
       touch(x, y, Math.max(rx, ry) + 2)
     } else {
-      const p = sim ? 0.65 : clamp(pr, 0.015, 1)
+      const p = sim ? 0.58 : clamp(pr, 0.02, 1)
       const r = uprightRadius(size, Math.pow(p, 0.45))
-      const pDark = Math.pow(p, 0.72)
-      // Rich 2B/4B graphite pressure curve: whisper touch stays light silver-grey (~45%),
-      // normal handwriting (~0.18-0.35) writes crisp deep 2B black (~80-88%), firm reaches jet-black graphite!
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.04 + pDark * 0.92), 0.04, 0.96)
+      const pDark = Math.pow(p, 0.62)
+      // High-contrast 2B graphite core: normal writing saturates the core so paper ridges print jet-black
+      // while the feathered rim & open paper valleys stay crisply textured!
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.06 + pDark * 0.94), 0.06, 0.98)
       rawCtx.drawImage(sprites.tip, x - r, y - r, r * 2, r * 2)
       touch(x, y, r + 2)
     }
@@ -329,7 +337,6 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
 
 /**
  * Stamp smooth continuous dabs along a Quadratic Bezier span `a -> ctrl -> b` while preserving exact `carry`.
- * Eliminates polygonal facets during fast 60Hz/120Hz iPad sweeps while keeping 100% uniform ink density.
  */
 export function stampRawQuad(rawCtx, a, ctrl, b, opts, carry = 0) {
   const poly = Math.hypot(ctrl[0] - a[0], ctrl[1] - a[1]) + Math.hypot(b[0] - ctrl[0], b[1] - ctrl[1])
@@ -391,24 +398,10 @@ export function stampRawQuad(rawCtx, a, ctrl, b, opts, carry = 0) {
 }
 
 /**
- * Apply world-locked 1:1 Retina sandpaper micro-grain from `rawCanvas` into `destCanvas`
+ * Apply world-locked 1:1 native-pixel sandpaper paper-tooth from `rawCanvas` into `destCanvas`
  * restricted strictly to the dirty rect [minX..maxX, minY..maxY] (O(1) GPU cost!).
- * Optional `burnish` adds physical graphite tooth-filling so upright writing reaches deep rich 2B/4B black
- * while tilted shading keeps airy open sandpaper paper-grain contrast.
  */
-export function compositeGrainRect(
-  rawCanvas,
-  destCtx,
-  dpr,
-  boardW,
-  boardH,
-  minX,
-  minY,
-  maxX,
-  maxY,
-  opacityScale = 1,
-  burnish = 0.58,
-) {
+export function compositeGrainRect(rawCanvas, destCtx, dpr, boardW, boardH, minX, minY, maxX, maxY, opacityScale = 1) {
   const x = Math.max(0, Math.floor(minX))
   const y = Math.max(0, Math.floor(minY))
   const x2 = Math.min(boardW, Math.ceil(maxX))
@@ -433,18 +426,12 @@ export function compositeGrainRect(
   destCtx.globalAlpha = clamp(opacityScale, 0.02, 1)
   destCtx.drawImage(rawCanvas, sx, sy, sw, sh, sx / dpr, sy / dpr, sw / dpr, sh / dpr)
 
-  const pat = getGrainPattern(destCtx)
+  const pat = getGrainPattern(destCtx, dpr)
   if (pat) {
     destCtx.globalCompositeOperation = 'destination-in'
     destCtx.globalAlpha = 1
     destCtx.fillStyle = pat
     destCtx.fillRect(x, y, w, h)
-  }
-
-  if (burnish > 0.005) {
-    destCtx.globalCompositeOperation = 'source-over'
-    destCtx.globalAlpha = clamp(opacityScale * burnish, 0.01, 0.85)
-    destCtx.drawImage(rawCanvas, sx, sy, sw, sh, sx / dpr, sy / dpr, sw / dpr, sh / dpr)
   }
   destCtx.restore()
 }
@@ -457,10 +444,11 @@ export function drawPencilHoverPreview(
   canvas,
   boxSize,
   dpr,
-  { color = '#111111', size = 3, opacity = 0.92, tilt = 0, azimuth = null, scale = 1, boardX = 0, boardY = 0 } = {},
+  { color = '#111111', size = 3, opacity = 1, tilt = 0, azimuth = null, scale = 1, boardX = 0, boardY = 0 } = {},
 ) {
   if (!canvas) return
-  const bw = Math.max(1, Math.round(boxSize * dpr))
+  const safeDpr = Math.max(0.5, dpr || 1)
+  const bw = Math.max(1, Math.round(boxSize * safeDpr))
   if (canvas.width !== bw || canvas.height !== bw) {
     canvas.width = bw
     canvas.height = bw
@@ -471,7 +459,7 @@ export function drawPencilHoverPreview(
   if (!sprites) return
 
   ctx.save()
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0)
   ctx.clearRect(0, 0, boxSize, boxSize)
 
   const cx = boxSize * 0.5
@@ -487,39 +475,34 @@ export function drawPencilHoverPreview(
     ctx.save()
     ctx.translate(cx, cy)
     ctx.rotate(angle)
-    // Broad velvety graphite side contact + subtle denser core slightly toward the nib tip
-    ctx.globalAlpha = clamp(opacity * 0.68, 0.36, 0.8)
+    ctx.globalAlpha = clamp(opacity * 0.72, 0.36, 0.84)
     ctx.drawImage(sprites.shade, -srx, -sry, srx * 2, sry * 2)
-    ctx.globalAlpha = clamp(opacity * 0.52, 0.28, 0.68)
+    ctx.globalAlpha = clamp(opacity * 0.54, 0.28, 0.7)
     ctx.drawImage(sprites.shade, -srx * 0.72, -sry * 0.64, srx * 1.24, sry * 1.28)
     ctx.restore()
   } else {
-    const r = Math.min(boxSize * 0.42, Math.max(2.6, uprightRadius(size, 0.4) * sc))
-    ctx.globalAlpha = clamp(opacity * 0.88, 0.55, 0.95)
+    const r = Math.min(boxSize * 0.42, Math.max(2.8, uprightRadius(size, 0.45) * sc))
+    ctx.globalAlpha = clamp(opacity * 0.95, 0.6, 1)
     ctx.drawImage(sprites.tip, cx - r, cy - r, r * 2, r * 2)
   }
 
-  // Mask with exact world-locked 1:1 Retina paper grain so preview matches the underlying paper tooth pixel-for-pixel.
+  // Mask with exact world-locked 1:1 native-pixel paper tooth so preview matches underlying canvas at 1x & 2x!
   const gc = ensureGrainCanvas()
   if (gc) {
     const pat = ctx.createPattern(gc, 'repeat')
     if (pat) {
       if (typeof DOMMatrix !== 'undefined' && typeof pat.setTransform === 'function') {
-        const ox = (((boardX * sc - cx) % GRAIN_CSS) + GRAIN_CSS) % GRAIN_CSS
-        const oy = (((boardY * sc - cy) % GRAIN_CSS) + GRAIN_CSS) % GRAIN_CSS
-        pat.setTransform(new DOMMatrix().translate(-ox, -oy).scale(0.5, 0.5))
+        const inv = 1 / safeDpr
+        const tileCss = GRAIN_PX * inv
+        const ox = (((boardX * sc - cx) % tileCss) + tileCss) % tileCss
+        const oy = (((boardY * sc - cy) % tileCss) + tileCss) % tileCss
+        pat.setTransform(new DOMMatrix().translate(-ox, -oy).scale(inv, inv))
       }
-    ctx.globalCompositeOperation = 'destination-in'
+      ctx.globalCompositeOperation = 'destination-in'
       ctx.globalAlpha = 1
       ctx.fillStyle = pat
       ctx.fillRect(0, 0, boxSize, boxSize)
     }
-  }
-  if (tilt <= 0.02) {
-    const r = Math.min(boxSize * 0.42, Math.max(2.6, uprightRadius(size, 0.4) * sc))
-    ctx.globalCompositeOperation = 'source-over'
-    ctx.globalAlpha = clamp(opacity * 0.45, 0.25, 0.6)
-    ctx.drawImage(sprites.tip, cx - r, cy - r, r * 2, r * 2)
   }
   ctx.restore()
 }
@@ -547,13 +530,6 @@ export function drawPencilStrokeBuffered(
     size: stroke.size || 3,
     opacity: stroke.opacity ?? 1,
     simulatePressure: stroke.shape?.simulatePressure !== false,
-  }
-  let hasTilt = false
-  for (let i = 0; i < pts.length; i++) {
-    if ((pts[i][3] || 0) > 0.02) {
-      hasTilt = true
-      break
-    }
   }
 
   rawCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -615,8 +591,7 @@ export function drawPencilStrokeBuffered(
   }
 
   if (minX === Infinity) return
-  const burnish = hasTilt ? 0.14 : 0.58
-  compositeGrainRect(rawCanvas, tempCtx, dpr, boardW, boardH, minX, minY, maxX, maxY, opacityScale, burnish)
+  compositeGrainRect(rawCanvas, tempCtx, dpr, boardW, boardH, minX, minY, maxX, maxY, opacityScale)
 
   const bx = Math.max(0, Math.floor(minX))
   const by = Math.max(0, Math.floor(minY))

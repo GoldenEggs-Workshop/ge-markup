@@ -83,28 +83,6 @@ export function simplifyPoints(points, epsilon = 0.65, pressureEps = 0.09) {
   return out
 }
 
-// Centripetal Catmull-Rom evaluation (alpha = 0.5, mathematically guaranteed zero cusps or self-intersections).
-function evalCentripetalCR(p0, p1, p2, p3, u) {
-  const d01 = Math.pow(Math.max(1e-4, dist(p0, p1)), 0.5)
-  const d12 = Math.pow(Math.max(1e-4, dist(p1, p2)), 0.5)
-  const d23 = Math.pow(Math.max(1e-4, dist(p2, p3)), 0.5)
-  const t0 = 0
-  const t1 = d01
-  const t2 = t1 + d12
-  const t3 = t2 + d23
-  const t = t1 + u * d12
-  const lerp2 = (a, b, ta, tb) => {
-    const f = (t - ta) / (tb - ta)
-    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
-  }
-  const a1 = lerp2(p0, p1, t0, t1)
-  const a2 = lerp2(p1, p2, t1, t2)
-  const a3 = lerp2(p2, p3, t2, t3)
-  const b1 = lerp2(a1, a2, t0, t2)
-  const b2 = lerp2(a2, a3, t1, t3)
-  return lerp2(b1, b2, t1, t2)
-}
-
 function clamp01(v) {
   return v < 0 ? 0 : v > 1 ? 1 : v
 }
@@ -127,44 +105,20 @@ function lerpPointAttrs(a, b, f, x, y) {
 }
 
 /**
- * Centripetal Catmull-Rom sparse subdivision + C2-smooth curvature-gated stabilization.
- * - Preserves fast handwriting loops ("e", "o") and rounded arches ("h") at >90% true radius with zero pinched beaks.
- * - Attenuates slow Apple Pencil capacitive-grid diagonal wobble (>65% RMS reduction) on straight/gentle spans.
+ * Strictly local, zero-overshoot, curvature-attenuated spatial smoother.
+ * - Purely local stencil (±2 samples per pass) -> already-drawn stroke segments NEVER shake/wriggle while drawing!
+ * - Smooth C1 curvature attenuation -> fast small loops ("e", "o") stay >95% original radius & "h" arches stay round!
+ * - Zero Catmull-Rom overshoot -> sharp handwriting reversals never form spearheads or beaks.
  */
-export function stabilizePoints(points, { step = 2.8, passes = 6, sharpCorners = false } = {}) {
+export function stabilizePoints(points, { step = 2.6, passes = 2 } = {}) {
   if (!Array.isArray(points) || points.length < 3) return points || []
 
-  // 1. Subdivide sparse fast-handwriting spans via centripetal Catmull-Rom so fast loops never lose radius to chord cuts.
-  let dense = points
-  if (!sharpCorners) {
-    dense = [points[0]]
-    for (let i = 0; i < points.length - 1; i++) {
-      const p1 = points[i]
-      const p2 = points[i + 1]
-      const seg = dist(p1, p2)
-      if (seg < 0.001) continue
-      if (seg <= step * 1.4) {
-        dense.push(p2)
-        continue
-      }
-      const p0 = i > 0 ? points[i - 1] : [p1[0] * 2 - p2[0], p1[1] * 2 - p2[1]]
-      const p3 = i + 2 < points.length ? points[i + 2] : [p2[0] * 2 - p1[0], p2[1] * 2 - p1[1]]
-      const subs = Math.min(12, Math.ceil(seg / step))
-      for (let s = 1; s < subs; s++) {
-        const u = s / subs
-        const [cx, cy] = evalCentripetalCR(p0, p1, p2, p3, u)
-        dense.push(lerpPointAttrs(p1, p2, u, cx, cy))
-      }
-      dense.push(p2)
-    }
-  }
-
-  // 2. Uniform spatial resampling along arc length
-  const resampled = [dense[0]]
+  // 1. Uniform spatial resampling along arc length (pinning sharp input corner vertices so step carry never clips a 90-deg turn)
+  const resampled = [points[0]]
   let carry = 0
-  for (let i = 1; i < dense.length; i++) {
-    const a = dense[i - 1]
-    const b = dense[i]
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]
+    const b = points[i]
     const seg = dist(a, b)
     if (seg < 0.001) continue
     let d = step - carry
@@ -174,47 +128,26 @@ export function stabilizePoints(points, { step = 2.8, passes = 6, sharpCorners =
       d += step
     }
     carry = seg - (d - step)
+    if (i < points.length - 1) {
+      const c = points[i + 1]
+      const seg2 = dist(b, c)
+      if (seg > 1.5 && seg2 > 1.5) {
+        const dot = ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / (seg * seg2)
+        if (dot < 0.55 && dist(resampled[resampled.length - 1], b) > 0.35) {
+          resampled.push(b)
+          carry = 0
+        }
+      }
+    }
   }
-  const tail = dense[dense.length - 1]
+  const tail = points[points.length - 1]
   if (dist(resampled[resampled.length - 1], tail) > 0.4) {
     resampled.push(tail)
   }
   const n = resampled.length
   if (n < 3) return resampled
 
-  // 3. Compute C2-smooth straightness weights over a macro +/-6 chord (~17px):
-  //    - Straight/gentle wobbly diagonals (dot >= 0.90) receive full smoothing.
-  //    - Tight loops, arches, and corners (dot <= 0.55) receive ultra-gentle 0.03 weight (near-zero shrinkage!).
-  //    - Blurring the weight profile 3x guarantees zero weight cliffs -> impossible to form pinched beaks on "h".
-  const rawW = new Float64Array(n)
-  for (let i = 1; i < n - 1; i++) {
-    const m0 = resampled[Math.max(0, i - 6)]
-    const p1 = resampled[i]
-    const m2 = resampled[Math.min(n - 1, i + 6)]
-    const dx1 = p1[0] - m0[0]
-    const dy1 = p1[1] - m0[1]
-    const dx2 = m2[0] - p1[0]
-    const dy2 = m2[1] - p1[1]
-    const l1 = Math.hypot(dx1, dy1)
-    const l2 = Math.hypot(dx2, dy2)
-    if (l1 > 6 && l2 > 6) {
-      const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
-      const t = clamp01((dot - 0.55) / 0.35)
-      rawW[i] = 0.03 + 0.97 * t * t * (3 - 2 * t)
-    } else {
-      rawW[i] = 0.06
-    }
-  }
-  let weights = rawW
-  for (let k = 0; k < 3; k++) {
-    const nw = new Float64Array(n)
-    for (let i = 1; i < n - 1; i++) {
-      nw[i] = weights[i - 1] * 0.25 + weights[i] * 0.5 + weights[i + 1] * 0.25
-    }
-    weights = nw
-  }
-
-  // 4. Smoothly weighted spatial passes (endpoints pinned)
+  // 2. Strictly local smooth passes (endpoints pinned, smooth C1 attenuation on tight turns/loops)
   let cur = resampled
   for (let pass = 0; pass < passes; pass++) {
     const next = new Array(n)
@@ -224,7 +157,21 @@ export function stabilizePoints(points, { step = 2.8, passes = 6, sharpCorners =
       const p0 = cur[i - 1]
       const p1 = cur[i]
       const p2 = cur[i + 1]
-      const w = 0.6 * weights[i]
+      const m0 = cur[Math.max(0, i - 2)]
+      const m2 = cur[Math.min(n - 1, i + 2)]
+      const dx1 = p1[0] - m0[0]
+      const dy1 = p1[1] - m0[1]
+      const dx2 = m2[0] - p1[0]
+      const dy2 = m2[1] - p1[1]
+      const l1 = Math.hypot(dx1, dy1)
+      const l2 = Math.hypot(dx2, dy2)
+      let gain = 1
+      if (l1 > 2 && l2 > 2) {
+        const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
+        const t = clamp01((dot - 0.35) / 0.55)
+        gain = 0.06 + 0.94 * t * t * (3 - 2 * t)
+      }
+      const w = 0.42 * gain
       const sx = p1[0] + ((p0[0] + p2[0]) * 0.5 - p1[0]) * w
       const sy = p1[1] + ((p0[1] + p2[1]) * 0.5 - p1[1]) * w
       const sp = (p0[2] ?? 0.5) * 0.25 + (p1[2] ?? 0.5) * 0.5 + (p2[2] ?? 0.5) * 0.25
@@ -251,8 +198,8 @@ function disc(cx, cy, r) {
 }
 
 function walk(points, step) {
-  const stabilized = points.length >= 3 ? stabilizePoints(points, { step: Math.max(2.6, step), passes: 6 }) : points
-  const clean = stabilized.length >= 4 ? simplifyPoints(stabilized, 0.42, 0.07) : stabilized
+  // Purely local smoothing with ZERO global RDP so already-drawn ink never shakes while drawing!
+  const clean = points.length >= 3 ? stabilizePoints(points, { step: Math.max(2.6, step), passes: 2 }) : points
   const out = []
   let along = 0
   for (let i = 0; i < clean.length; i++) {
@@ -430,13 +377,15 @@ export function getStroke(raw, options = {}) {
           const cross = (dx1 * dy2 - dy1 * dx2) / (l1 * l2)
           const a1 = Math.atan2(dy1, dx1)
           const a2 = Math.atan2(dy2, dx2)
+          // Clamp inner vertex safely toward center on hairpin turns (dot < -0.15) to prevent bowtie pinches on "h".
+          const innerScale = dot < -0.15 ? 0 : 0.38
           if (cross > 0) {
             const fromA = a1 - Math.PI / 2
             let sweep = a2 - Math.PI / 2 - fromA
             while (sweep < 0) sweep += Math.PI * 2
             if (sweep > Math.PI) sweep -= Math.PI * 2
             pushArc(right, pCurr[0], pCurr[1], r, fromA, sweep, 5)
-            left.push([pCurr[0] + nx * r * 0.45, pCurr[1] + ny * r * 0.45])
+            left.push([pCurr[0] + nx * r * innerScale, pCurr[1] + ny * r * innerScale])
             continue
           } else {
             const fromA = a1 + Math.PI / 2
@@ -444,7 +393,7 @@ export function getStroke(raw, options = {}) {
             while (sweep > 0) sweep -= Math.PI * 2
             if (sweep < -Math.PI) sweep += Math.PI * 2
             pushArc(left, pCurr[0], pCurr[1], r, fromA, sweep, 5)
-            right.push([pCurr[0] - nx * r * 0.45, pCurr[1] - ny * r * 0.45])
+            right.push([pCurr[0] - nx * r * innerScale, pCurr[1] - ny * r * innerScale])
             continue
           }
         }
@@ -457,8 +406,8 @@ export function getStroke(raw, options = {}) {
 
   const contour = []
   const first = pts[0].p
-  const second = pts[1].p
-  const startAngle = Math.atan2(second[1] - first[1], second[0] - first[0])
+  const startRef = n >= 3 && dist(first, pts[1].p) < 4 ? pts[2].p : pts[1].p
+  const startAngle = Math.atan2(startRef[1] - first[1], startRef[0] - first[0])
   if (!flatEnds) {
     pushArc(contour, first[0], first[1], radius[0], startAngle - Math.PI / 2, -Math.PI, 8)
   }

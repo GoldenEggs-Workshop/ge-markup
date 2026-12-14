@@ -576,24 +576,23 @@
   transform: scale(0.94);
 }
 
-.gm-tb-wheel {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
+.gm-tb-color-trigger {
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: conic-gradient(#ff383c, #ff8d28, #ffcc00, #34c759, #00c3d0, #0088ff, #6155f5, #d6336c, #ff383c);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16), 0 0 0 2px var(--bar-from), 0 0 0 3px var(--gm-hairline);
+  transition: background-color 220ms var(--gm-ease-smooth);
 }
 
-.gm-tb-wheel-ink {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px var(--bar-from), 0 0 0 3.5px var(--gm-hairline);
-  transition: background-color 240ms var(--gm-ease-smooth);
+.gm-dock[data-theme='dark'] .gm-tb-color-trigger {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24), 0 0 0 2px var(--bar-from), 0 0 0 3px var(--gm-hairline);
+}
+
+.gm-tb-qcolors-vert {
+  flex-direction: column;
+  height: auto;
+  padding: 0.2rem 0;
+  gap: 0.65rem;
 }
 
 .gm-tb-brush-dot {
@@ -602,101 +601,8 @@
   transition: width 260ms var(--gm-ease-smooth), height 260ms var(--gm-ease-smooth), background-color 240ms var(--gm-ease-smooth), opacity 240ms var(--gm-ease-smooth);
 }
 
-.gm-dock[data-theme='dark'] .gm-tb-brush-dot,
-.gm-dock[data-theme='dark'] .gm-tb-preview {
+.gm-dock[data-theme='dark'] .gm-tb-brush-dot {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28);
-}
-
-.gm-tb-swatches {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex: none;
-}
-
-.gm-tb-chip {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  flex: none;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
-  will-change: transform;
-  transition: transform 180ms var(--gm-ease-smooth), box-shadow 180ms var(--gm-ease-smooth);
-}
-
-.gm-tb-chip[data-active] {
-  transform: scale(1.08) translateY(-1px);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14), 0 3px 8px rgba(0, 0, 0, 0.24);
-}
-
-.gm-tb-tick {
-  width: 16px;
-  height: 16px;
-  opacity: 0;
-  transform: scale(0.5);
-  transition: opacity 140ms ease-out, transform 240ms var(--gm-ease-snappy);
-  pointer-events: none;
-}
-
-.gm-tb-chip[data-active] .gm-tb-tick {
-  opacity: 1;
-  transform: scale(1);
-}
-
-.gm-tb-custom {
-  position: relative;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
-  transition: transform 220ms var(--gm-ease-snappy);
-}
-
-.gm-tb-custom span {
-  position: absolute;
-  inset: 0;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 4px var(--bar-from);
-  background-image: conic-gradient(#ff383c, #ffcc00, #34c759, #0088ff, #6155f5, #ff383c);
-}
-
-.gm-tb-preview {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.16);
-}
-
-.gm-tb-hex {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--sunk) 50%, transparent);
-  color: var(--gm-ink-soft);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.gm-tb-hex input {
-  width: 6.4ch;
-  min-width: 6.4ch;
-  border: 0;
-  padding: 0;
-  background: none;
-  color: var(--gm-ink);
-  font: inherit;
-  text-transform: uppercase;
-  outline: none;
 }
 
 .gm-tb-tail {
@@ -745,16 +651,6 @@
 .gm-tb-tool:not([data-active])[data-hover] {
   transform: translateY(-4px);
   filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.16));
-}
-.gm-tb-chip[data-hover] {
-  transform: scale(1.08);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.18);
-}
-.gm-tb-chip[data-hover='pen'] {
-  transform: scale(1.1);
-}
-.gm-tb-custom[data-hover] {
-  transform: scale(1.1);
 }
 
 /* Vertical rail adaptations for narrow viewports */
@@ -810,7 +706,6 @@
   height: auto;
 }
 .gm-tb-vertical .gm-tb-row,
-.gm-tb-vertical .gm-tb-swatches,
 .gm-tb-vertical .gm-tb-sizes {
   flex-direction: column;
   height: auto;

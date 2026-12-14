@@ -1,11 +1,13 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ERASER_SIZES, nearestPresetIndex, OPACITY_PRESETS, PEN_BY_ID, SIZE_LABELS } from '../engine/index.js'
 import MorphBar from './MorphBar.vue'
 import PenIcon from './PenIcon.vue'
 
 // Authentic Apple PencilKit-inspired Studio Morphing Toolbar (pure Vue 3, native Chinese UI).
-// Features pointer-type-aware Apple Pencil Hover, Level-1 quick color dots, and 5 fixed brush size presets.
+// Features pointer-type-aware Apple Pencil Hover, restrained 1-5 barrel silk-screen shortcuts,
+// Level-1 quick color dots (moving cleanly into a compact secondary panel only on narrow vertical portrait),
+// and 5 fixed brush size presets.
 const props = defineProps({
   placement: { type: String, default: 'bottom' }, // 'bottom' | 'left'
   collapsed: { type: Boolean, default: false },
@@ -25,22 +27,7 @@ const props = defineProps({
 
 const emit = defineEmits(['select', 'toggle-text', 'patch', 'undo', 'redo', 'clear', 'collapse', 'expand'])
 
-const mode = ref('tools') // 'tools' | 'brush' | 'ink' | 'spectrum'
-const canPickScreen = ref(false)
-const hexText = ref(props.tool.color || '#111111')
-let editingHex = false
-let pickingScreen = false
-
-onMounted(() => {
-  canPickScreen.value = typeof window !== 'undefined' && 'EyeDropper' in window
-})
-
-watch(
-  () => props.tool.color,
-  (c) => {
-    if (!editingHex && c) hexText.value = c
-  },
-)
+const mode = ref('tools') // 'tools' | 'brush' | ('ink' only in vertical narrow portrait)
 
 watch(
   () => props.collapsed,
@@ -62,6 +49,10 @@ watch(mode, () => {
 })
 
 const vertical = computed(() => props.placement !== 'bottom')
+watch(vertical, (v) => {
+  if (!v && mode.value === 'ink') mode.value = 'tools'
+})
+
 const isEraser = computed(() => !props.textMode && props.tool.active === 'eraser')
 const activeSize = computed(() => (isEraser.value ? props.tool.eraserSize : props.tool.size))
 const sizePresets = computed(() =>
@@ -70,9 +61,9 @@ const sizePresets = computed(() =>
 const activeSizeIdx = computed(() => nearestPresetIndex(sizePresets.value, activeSize.value))
 const SIZE_DOT_PX = [6, 9, 12, 15, 19]
 const brushDotPx = computed(() => SIZE_DOT_PX[activeSizeIdx.value] ?? 12)
-const panelIds = ['tools', 'ink', 'spectrum', 'brush']
+const panelIds = computed(() => (vertical.value ? ['tools', 'ink', 'brush'] : ['tools', 'brush']))
 
-// 5 common colors surfaced directly on Level 1 for 1-tap switching (墨色 / 红色 / 蓝色 / 绿色 / 黄色).
+// 5 curated quick colors (墨色/暖纸白 / 红色 / 蓝色 / 绿色 / 黄色或荧光黄).
 const quickSwatches = computed(() => {
   const s = props.swatches || []
   const yellow = props.tool.active === 'highlighter' ? '#fff01f' : s[4] || '#d97706'
@@ -85,48 +76,9 @@ const quickSwatches = computed(() => {
   ]
 })
 
-function isLightHex(hex) {
-  const m = /^#?([\da-f]{6})$/i.exec(String(hex || '').trim())
-  if (!m) return false
-  const n = parseInt(m[1], 16)
-  return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.62
-}
-
-function normaliseHex(input) {
-  const hex = String(input || '').trim().replace(/^#/, '')
-  if (/^[\da-f]{3}$/i.test(hex)) {
-    return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`.toLowerCase()
-  }
-  if (/^[\da-f]{6}$/i.test(hex)) return `#${hex.toLowerCase()}`
-  return null
-}
-
-function onHexInput(e) {
-  const raw = e.target.value
-  hexText.value = raw
-  const parsed = normaliseHex(raw)
-  if (parsed) emit('patch', { color: parsed })
-}
-
-function onHexBlur() {
-  editingHex = false
-  hexText.value = props.tool.color || '#111111'
-}
-
-async function pickFromScreen() {
-  if (pickingScreen || typeof window === 'undefined' || !window.EyeDropper) return
-  pickingScreen = true
-  try {
-    const { sRGBHex } = await new window.EyeDropper().open()
-    if (sRGBHex) emit('patch', { color: sRGBHex })
-  } catch {
-  } finally {
-    pickingScreen = false
-  }
-}
-
 function pickSwatch(hex) {
   emit('patch', { color: hex })
+  if (vertical.value && mode.value === 'ink') mode.value = 'tools'
 }
 
 function pickSizePreset(val) {
@@ -168,24 +120,24 @@ function clearHover(target = null) {
 }
 
 const hoverListeners = {
-    onPointerenter: (e) => {
-      if (e.pointerType === 'touch') return
-      const el = e.currentTarget
-      if (hoveredEl && hoveredEl !== el) hoveredEl.removeAttribute('data-hover')
-      if (el && !el.disabled) {
-        el.setAttribute('data-hover', e.pointerType === 'pen' ? 'pen' : 'mouse')
-        hoveredEl = el
-      }
-    },
-    onPointerleave: (e) => {
-      clearHover(e.currentTarget)
-    },
-    onPointercancel: (e) => {
-      clearHover(e.currentTarget)
-    },
-    onPointerdown: (e) => {
-      if (e.pointerType === 'touch') clearHover(e.currentTarget)
-    },
+  onPointerenter: (e) => {
+    if (e.pointerType === 'touch') return
+    const el = e.currentTarget
+    if (hoveredEl && hoveredEl !== el) hoveredEl.removeAttribute('data-hover')
+    if (el && !el.disabled) {
+      el.setAttribute('data-hover', e.pointerType === 'pen' ? 'pen' : 'mouse')
+      hoveredEl = el
+    }
+  },
+  onPointerleave: (e) => {
+    clearHover(e.currentTarget)
+  },
+  onPointercancel: (e) => {
+    clearHover(e.currentTarget)
+  },
+  onPointerdown: (e) => {
+    if (e.pointerType === 'touch') clearHover(e.currentTarget)
+  },
 }
 
 onBeforeUnmount(() => {
@@ -356,8 +308,8 @@ onBeforeUnmount(() => {
 
           <span class="gm-tb-divider" />
 
-          <!-- Level-1 Inline Quick Colors (horizontal bar) -->
-          <div v-if="!vertical" class="gm-tb-qcolors" role="group" aria-label="常用颜色">
+          <!-- Normal horizontal mode: 5 inline quick color circles directly on Level 1 (no secondary color panel) -->
+          <div v-if="!vertical" class="gm-tb-qcolors" role="group" aria-label="快捷选色">
             <button
               v-for="q in quickSwatches"
               :key="q.hex"
@@ -372,18 +324,16 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <!-- Conic Color Wheel -> morphs to Full Swatches & Custom Hex -->
-          <span class="gm-tb-seated">
+          <!-- Narrow portrait vertical rail: single active-color dot opening the 5 quick colors secondary panel -->
+          <span v-else class="gm-tb-seated">
             <button
               type="button"
               class="gm-tb-round"
-              :aria-label="`更多颜色 — ${tool.color}`"
+              aria-label="快捷选色"
               v-bind="hoverListeners"
               @click="mode = 'ink'"
             >
-              <span class="gm-tb-wheel">
-                <span class="gm-tb-wheel-ink" :style="{ background: tool.color }" />
-              </span>
+              <span class="gm-tb-color-trigger" :style="{ background: tool.color }" />
             </button>
           </span>
 
@@ -408,9 +358,9 @@ onBeforeUnmount(() => {
           </span>
         </template>
 
-        <!-- Panel 2: Full Color Swatches -->
-        <template #ink>
-          <div class="gm-tb-row gm-morph-centered gm-tb-ink-row">
+        <!-- Panel 2 (Mobile Portrait Vertical Only): Compact 5 Quick Colors -->
+        <template v-if="vertical" #ink>
+          <div class="gm-tb-row gm-morph-centered">
             <button
               type="button"
               class="gm-tb-round"
@@ -423,97 +373,24 @@ onBeforeUnmount(() => {
               </svg>
             </button>
             <span class="gm-tb-divider" />
-            <div class="gm-tb-swatches">
+            <div class="gm-tb-qcolors gm-tb-qcolors-vert" role="group" aria-label="快捷选色">
               <button
-                v-for="c in swatches"
-                :key="c"
+                v-for="q in quickSwatches"
+                :key="q.hex"
                 type="button"
-                class="gm-tb-chip"
-                :data-active="tool.color?.toLowerCase() === c.toLowerCase() ? '' : undefined"
-                :style="{ background: c }"
-                :aria-label="`颜色 ${c}`"
+                class="gm-tb-qcolor"
+                :data-active="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase() ? '' : undefined"
+                :style="{ background: q.hex }"
+                :aria-label="q.name"
+                :aria-pressed="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase()"
                 v-bind="hoverListeners"
-                @click="pickSwatch(c)"
-              >
-                <svg
-                  class="gm-tb-tick"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  :stroke="isLightHex(c) ? '#111' : '#fff'"
-                  stroke-width="2.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3.6 8.4 6.7 11.5 12.4 5.2" />
-                </svg>
-              </button>
-            </div>
-            <template v-if="!narrow">
-              <span class="gm-tb-divider" />
-              <button
-                type="button"
-                class="gm-tb-custom"
-                aria-label="自定义颜色"
-                v-bind="hoverListeners"
-                @click="mode = 'spectrum'"
-              >
-                <span />
-              </button>
-            </template>
-          </div>
-        </template>
-
-        <!-- Panel 3: Custom Hex + EyeDropper -->
-        <template #spectrum>
-          <div class="gm-tb-row gm-morph-centered">
-            <button
-              type="button"
-              class="gm-tb-round"
-              aria-label="返回色板"
-              v-bind="hoverListeners"
-              @click="mode = 'ink'"
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9.8 3.6 5.4 8l4.4 4.4" />
-              </svg>
-            </button>
-            <span class="gm-tb-divider" />
-            <span class="gm-tb-preview" :style="{ background: tool.color }" aria-hidden="true" />
-            <span v-if="!vertical" class="gm-tb-hex">
-              <span aria-hidden="true">#</span>
-              <input
-                :value="hexText.replace(/^#/, '').toUpperCase()"
-                spellcheck="false"
-                autocomplete="off"
-                inputmode="text"
-                maxlength="6"
-                aria-label="十六进制颜色"
-                @focus="editingHex = true"
-                @input="onHexInput"
-                @blur="onHexBlur"
-                @keydown.stop
-                @keydown.enter="$event.target.blur()"
+                @click="pickSwatch(q.hex)"
               />
-            </span>
-            <button
-              v-if="canPickScreen"
-              type="button"
-              class="gm-tb-round"
-              aria-label="屏幕取色"
-              v-bind="hoverListeners"
-              @click="pickFromScreen"
-            >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m14.6 6.6 3-3a2.1 2.1 0 1 1 3 3l-3 3 .4.4a2.1 2.1 0 1 1-3 3l-3.4-3.4a2.1 2.1 0 1 1 3-3l.4.4Z" />
-                <path d="M5 20v-2.6l7.2-7.2" />
-                <path d="m4 21 .9-.9h2.6l7.2-7.2" />
-              </svg>
-            </button>
+            </div>
           </div>
         </template>
 
-        <!-- Panel 4: 5 Fixed Thickness Presets + 4 Discrete Opacity Chips (Zero Stepless Sliders) -->
+        <!-- Panel 3: 5 Fixed Thickness Presets + 4 Discrete Opacity Chips (Zero Stepless Sliders) -->
         <template #brush>
           <div class="gm-tb-row gm-morph-centered gm-tb-tail">
             <button

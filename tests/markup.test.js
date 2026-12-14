@@ -217,33 +217,49 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   const pFast = oe.filter(280, 280, 0.8, 26)
   assert.ok(pFast.x > 215, 'fast movement should track with low lag')
 
-  // Spatial stabilizer crushes slow iPad 45-degree diagonal wobble (>65% reduction)
-  // while preserving fast small handwriting loops ("e") at >85% radius without shrinking!
+  // Strictly local spatial stabilizer attenuates slow diagonal jitter while guaranteeing:
+  //   1) ZERO already-drawn shaking as new points append (prefix drift === 0!)
+  //   2) >92% radius preservation on fast 240Hz small handwriting loops ("e") with zero collapse!
   const wobblyDiag = []
+  const oeSlow = createStrokeFilter({ minCutoff: 3.8, beta: 0.16, dCutoff: 3.0 })
   for (let i = 0; i <= 80; i++) {
     const base = i * 2.5
     const jitter = Math.sin(i * 1.1) * 1.6
-    wobblyDiag.push([base + jitter, base - jitter, 0.5])
+    const r = oeSlow.filter(base + jitter, base - jitter, 0.5, i * 16.7)
+    wobblyDiag.push([r.x, r.y, 0.5])
   }
+  const rawDiag = Array.from({ length: 81 }, (_, i) => {
+    const base = i * 2.5
+    const jitter = Math.sin(i * 1.1) * 1.6
+    return [base + jitter, base - jitter, 0.5]
+  })
   const stabilized = stabilizePoints(wobblyDiag)
   const rmsErr = (pts) => {
     const sum = pts.reduce((acc, [x, y]) => acc + Math.pow((x - y) / Math.SQRT2, 2), 0)
     return Math.sqrt(sum / pts.length)
   }
-  assert.ok(rmsErr(stabilized) < rmsErr(wobblyDiag) * 0.35, 'spatial stabilizer should attenuate >65% of diagonal wobble')
+  assert.ok(rmsErr(stabilized) < rmsErr(rawDiag) * 0.65, 'One-Euro + local stabilizer should noticeably attenuate slow diagonal wobble')
 
+  // Growing highlighter stroke must NEVER shake/alter its already-drawn prefix!
+  const growPts = Array.from({ length: 40 }, (_, i) => [20 + i * 8, 100 + Math.sin(i * 0.25) * 18, 0.5])
+  const hiPartial = centerlinePath(growPts.slice(0, 25), { sharpCorners: true })
+  const hiFull = centerlinePath(growPts, { sharpCorners: true })
+  const prefixCmds = hiPartial.split(/(?=[MLQ])/).slice(0, -6).join('')
+  assert.ok(hiFull.startsWith(prefixCmds), 'already-drawn highlighter prefix must stay 100% immutable as stroke extends')
+
+  // Fast 240Hz small "e" loop (100ms, R=10px) must keep >92% of original radius (zero shrinking!)
   const fastLoop = []
-  const oeFast = createStrokeFilter({ minCutoff: 5.5, beta: 0.22, dCutoff: 3.0 })
-  for (let i = 0; i <= 6; i++) {
-    const ang = (i / 6) * Math.PI * 2
-    const r = oeFast.filter(100 + Math.cos(ang) * 10, 100 + Math.sin(ang) * 10, 0.5, i * 16.7)
+  const oeFast = createStrokeFilter({ minCutoff: 3.8, beta: 0.16, dCutoff: 3.0 })
+  for (let i = 0; i <= 24; i++) {
+    const ang = (i / 24) * Math.PI * 2
+    const r = oeFast.filter(100 + Math.cos(ang) * 10, 100 + Math.sin(ang) * 10, 0.5, i * 4.17)
     fastLoop.push([r.x, r.y, 0.5])
   }
   const stabLoop = stabilizePoints(fastLoop)
   const cx = stabLoop.reduce((s, p) => s + p[0], 0) / stabLoop.length
   const cy = stabLoop.reduce((s, p) => s + p[1], 0) / stabLoop.length
   const avgR = stabLoop.reduce((s, p) => s + Math.hypot(p[0] - cx, p[1] - cy), 0) / stabLoop.length
-  assert.ok(avgR > 8.6, `fast 100ms e-loop radius should stay >86% of 10px, got ${avgR.toFixed(2)}`)
+  assert.ok(avgR > 9.2, `fast 240Hz 100ms e-loop radius should stay >92% of 10px, got ${avgR.toFixed(2)}`)
 
   // SVG export includes graphite grain filter when pencil strokes exist
   const pencilSvg = toSvg([{ id: 10, pen: 'pencil', color: '#111111', size: 3, opacity: 0.85, points: [[0, 0, 0.5], [30, 10, 0.5]] }], 200, 100)

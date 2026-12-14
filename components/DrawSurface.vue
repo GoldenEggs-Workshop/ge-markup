@@ -44,13 +44,6 @@ const TILT_START_DEG = 50
 const TILT_FULL_DEG = 72
 const PENCIL_HOVER_BOX = 104
 
-// Safari 18.2+ on iPadOS/iOS exposes getCoalescedEvents() with out-of-order/reversed sub-event
-// coordinates on high-frequency Apple Pencil streams (causing 3x overdraw beads & diagonal zigzags).
-const isAppleTouchWebKit =
-  typeof navigator !== 'undefined' &&
-  (/iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
-    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1))
-
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
 const pencilCanvasEl = ref(null)
 const livePencilCanvasEl = ref(null)
@@ -138,11 +131,11 @@ let liveDirty = false
 let pencilCarry = 0
 let pencilStampedCount = 0
 let pencilLastMid = null
-let pencilStrokeHasTilt = false
 let pencilFullRedrawLive = false
 let lastRawClientX = 0
 let lastRawClientY = 0
 let lastRawTs = 0
+let recentRawPts = []
 let hiCursorDeg = 0
 let hiHasMoved = false
 let lastLiveTs = 0
@@ -162,7 +155,7 @@ let rawPencilCanvas = null
 let rawPencilCtx = null
 let renderedPencils = [] // [{ id, color }] currently painted on main pencil canvas (O(1) incremental commits!)
 let renderedTheme = ''
-const strokeFilter = createStrokeFilter({ minCutoff: 5.5, beta: 0.22, dCutoff: 3.0 })
+const strokeFilter = createStrokeFilter({ minCutoff: 3.8, beta: 0.16, dCutoff: 3.0 })
 
 function refreshMetric() {
   const el = svgEl.value
@@ -237,49 +230,116 @@ function readTiltFromEvent(e) {
   return { tiltDeg, azimuth }
 }
 
-// Sanitize high-frequency pointermove samples:
-//   - On iOS/iPadOS WebKit, skip getCoalescedEvents() because Safari 18.2+ can return reversed/backtracking batches.
-//   - On Desktop browsers, sort by timeStamp, drop duplicates/stale points, and reject backward jumps within a batch.
+// Reconstruct chronologically-ordered 240Hz motion samples across ALL browsers (including iPadOS Safari 18.2+):
+//   1. Drops Safari double-fired & boundary duplicate events from previous frames.
+//   2. Drops stale previous-frame points that project backwards behind lastRawPt relative to parent event `e`.
+//   3. Sorts by timeStamp when distinct, then verifies shortest forward chain from lastRawPt (fixing Safari
+//      reversed/jumbled identical-timestamp coalesced batches -> ZERO 3x overdraw pencil beads while keeping full 240Hz!).
 function getMotionSamples(e) {
-  if (isAppleTouchWebKit || typeof e.getCoalescedEvents !== 'function') return [e]
-  const raw = e.getCoalescedEvents()
-  if (!raw || raw.length <= 1) return [e]
+  const raw = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null
+  const batch = raw && raw.length ? raw : [e]
 
-  const list = raw.slice()
-  let outOfOrder = false
-  for (let i = 1; i < list.length; i++) {
-    if ((list[i].timeStamp || 0) < (list[i - 1].timeStamp || 0)) {
-      outOfOrder = true
+  const frameDx = e.clientX - lastRawClientX
+  const frameDy = e.clientY - lastRawClientY
+  const frameDist = Math.hypot(frameDx, frameDy)
+  const ux = frameDist > 4 ? frameDx / frameDist : 0
+  const uy = frameDist > 4 ? frameDy / frameDist : 0
+
+  const deduped = []
+  for (let i = 0; i < batch.length; i++) {
+    const ev = batch[i]
+    const ts = ev.timeStamp || 0
+    if (ts > 0 && lastRawTs > 0 && ts < lastRawTs - 0.5) continue
+    if (Math.hypot(ev.clientX - lastRawClientX, ev.clientY - lastRawClientY) < 0.25) continue
+    let seen = false
+    for (let j = 0; j < recentRawPts.length; j++) {
+      if (Math.hypot(ev.clientX - recentRawPts[j].x, ev.clientY - recentRawPts[j].y) < 0.35) {
+        seen = true
+        break
+      }
+    }
+    if (seen) continue
+    for (let j = 0; j < deduped.length; j++) {
+      if (Math.hypot(ev.clientX - deduped[j].clientX, ev.clientY - deduped[j].clientY) < 0.25) {
+        seen = true
+        break
+      }
+    }
+    if (seen) continue
+    // Reject impossible stale-frame points strictly behind lastRawPt along the frame displacement vector.
+    if (frameDist > 4 && batch.length > 1) {
+      const proj = (ev.clientX - lastRawClientX) * ux + (ev.clientY - lastRawClientY) * uy
+      if (proj < -1.0) continue
+    }
+    deduped.push(ev)
+  }
+
+  if (deduped.length <= 1) return deduped
+
+  let minTs = Infinity
+  let maxTs = -Infinity
+  for (let i = 0; i < deduped.length; i++) {
+    const t = deduped[i].timeStamp || 0
+    if (t < minTs) minTs = t
+    if (t > maxTs) maxTs = t
+  }
+  let list = deduped.slice()
+  if (maxTs - minTs > 0.1) {
+    list.sort((a, b) => (a.timeStamp || 0) - (b.timeStamp || 0))
+  }
+
+  const chainLen = (arr) => {
+    let s = Math.hypot(arr[0].clientX - lastRawClientX, arr[0].clientY - lastRawClientY)
+    for (let i = 1; i < arr.length; i++) {
+      s += Math.hypot(arr[i].clientX - arr[i - 1].clientX, arr[i].clientY - arr[i - 1].clientY)
+    }
+    return s
+  }
+  const rev = list.slice().reverse()
+  if (chainLen(rev) + 0.5 < chainLen(list)) list = rev
+
+  // Detect any intra-batch reversal zigzag (jumbled Safari order) and re-chain via greedy nearest-neighbor from lastRawPt.
+  let hasZigzag = false
+  let px = lastRawClientX
+  let py = lastRawClientY
+  for (let i = 0; i < list.length - 1; i++) {
+    const dx1 = list[i].clientX - px
+    const dy1 = list[i].clientY - py
+    const dx2 = list[i + 1].clientX - list[i].clientX
+    const dy2 = list[i + 1].clientY - list[i].clientY
+    const l1 = Math.hypot(dx1, dy1)
+    const l2 = Math.hypot(dx2, dy2)
+    if (l1 > 1 && l2 > 1 && (dx1 * dx2 + dy1 * dy2) / (l1 * l2) < -0.45) {
+      hasZigzag = true
       break
     }
+    px = list[i].clientX
+    py = list[i].clientY
   }
-  if (outOfOrder) list.sort((a, b) => (a.timeStamp || 0) - (b.timeStamp || 0))
-
-  const dx = e.clientX - lastRawClientX
-  const dy = e.clientY - lastRawClientY
-  const len = Math.hypot(dx, dy)
-  const ux = len > 2 ? dx / len : 0
-  const uy = len > 2 ? dy / len : 0
-  let maxProj = -Infinity
-  const clean = []
-  let prevX = lastRawClientX
-  let prevY = lastRawClientY
-
-  for (let i = 0; i < list.length; i++) {
-    const ev = list[i]
-    const ts = ev.timeStamp || 0
-    if (ts > 0 && lastRawTs > 0 && ts < lastRawTs) continue
-    if (Math.abs(ev.clientX - prevX) < 0.05 && Math.abs(ev.clientY - prevY) < 0.05) continue
-    if (len > 2) {
-      const proj = (ev.clientX - lastRawClientX) * ux + (ev.clientY - lastRawClientY) * uy
-      if (proj < maxProj - 0.5) continue
-      if (proj > maxProj) maxProj = proj
+  if (hasZigzag && list.length <= 12) {
+    const rem = list.slice()
+    const chained = []
+    let cx = lastRawClientX
+    let cy = lastRawClientY
+    while (rem.length) {
+      let bestI = 0
+      let bestD = Infinity
+      for (let i = 0; i < rem.length; i++) {
+        const d = Math.hypot(rem[i].clientX - cx, rem[i].clientY - cy)
+        if (d < bestD) {
+          bestD = d
+          bestI = i
+        }
+      }
+      const next = rem.splice(bestI, 1)[0]
+      chained.push(next)
+      cx = next.clientX
+      cy = next.clientY
     }
-    clean.push(ev)
-    prevX = ev.clientX
-    prevY = ev.clientY
+    list = chained
   }
-  return clean.length ? clean : [e]
+
+  return list
 }
 
 // Shortest modulo-180 degree interpolation for symmetric chisel highlighter cursor rotation.
@@ -677,8 +737,7 @@ function renderLiveDom() {
       }
       pencilStampedCount = pointsBuf.length
       if (minX !== Infinity) {
-        const burnish = pencilStrokeHasTilt ? 0.14 : 0.58
-        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1, burnish)
+        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1)
       }
       return
     }
@@ -710,8 +769,7 @@ function renderLiveDom() {
       pencilStampedCount++
     }
     if (minX !== Infinity) {
-      const burnish = pencilStrokeHasTilt ? 0.14 : 0.58
-      compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1, burnish)
+      compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1)
     }
     return
   }
@@ -974,16 +1032,15 @@ function onPointerDown(e) {
   pencilCarry = 0
   pencilStampedCount = 0
   pencilLastMid = null
-  pencilStrokeHasTilt = false
   pencilFullRedrawLive = false
   lastRawClientX = e.clientX
   lastRawClientY = e.clientY
-  lastRawTs = e.timeStamp || 0
+  lastRawTs = e.timeStamp || performance.now()
+  recentRawPts = [{ x: e.clientX, y: e.clientY }]
   hiCursorDeg = 0
   hiHasMoved = false
   strokeFilter.reset()
   const stylus = extractStylus(e)
-  if (props.tool.pen === 'pencil' && stylus.tilt > 0.02) pencilStrokeHasTilt = true
   if (stylus.hasRealPressure) realPressure = true
   if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
   if (e.pointerType !== 'touch') {
@@ -1053,11 +1110,20 @@ function onPointerMove(e) {
   }
   lastActiveTs = Date.now()
 
-  // Sanitized high-frequency samples (skips buggy Safari iPadOS getCoalescedEvents reversals!).
+  // Reconstructed chronologically-ordered 240Hz samples (fixes Safari out-of-order/reversed coalesced events!).
+  const prevFrameTs = lastRawTs
+  const frameTs = e.timeStamp || performance.now()
   const samples = getMotionSamples(e)
-  lastRawClientX = e.clientX
-  lastRawClientY = e.clientY
-  if (e.timeStamp) lastRawTs = e.timeStamp
+  if (samples.length) {
+    const tailEv = samples[samples.length - 1]
+    lastRawClientX = tailEv.clientX
+    lastRawClientY = tailEv.clientY
+    for (let i = 0; i < samples.length; i++) {
+      recentRawPts.push({ x: samples[i].clientX, y: samples[i].clientY })
+    }
+    if (recentRawPts.length > 6) recentRawPts = recentRawPts.slice(-6)
+  }
+  if (frameTs > lastRawTs) lastRawTs = frameTs
 
   if (erasingNow) {
     for (let i = 0; i < samples.length; i++) {
@@ -1075,12 +1141,17 @@ function onPointerMove(e) {
     return
   }
 
+  // Evenly subdivide frame dt across coalesced events when Safari assigns identical timestamps.
+  const sameTs =
+    samples.length > 1 &&
+    Math.abs((samples[samples.length - 1].timeStamp || 0) - (samples[0].timeStamp || 0)) < 0.1
+  const spanMs = prevFrameTs > 0 && frameTs > prevFrameTs ? Math.min(34, Math.max(4, frameTs - prevFrameTs)) : 16.67
+
   let changed = false
   for (let i = 0; i < samples.length; i++) {
     const ev = samples[i]
     const stylus = extractStylus(ev, e)
     if (stylus.hasRealPressure) realPressure = true
-    if (props.tool.pen === 'pencil' && stylus.tilt > 0.02) pencilStrokeHasTilt = true
     if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
     const pt = toBoard(ev.clientX, ev.clientY)
 
@@ -1117,9 +1188,12 @@ function onPointerMove(e) {
     }
 
     straight = null
-    const f = strokeFilter.filter(pt.x, pt.y, stylus.pressure, ev.timeStamp || e.timeStamp || performance.now())
+    const sampleTs = sameTs
+      ? prevFrameTs + (spanMs * (i + 1)) / samples.length
+      : ev.timeStamp || frameTs
+    const f = strokeFilter.filter(pt.x, pt.y, stylus.pressure, sampleTs)
     const last = pointsBuf[pointsBuf.length - 1]
-    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.4) : 1.4
+    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.5) : 1.5
     if (last && Math.hypot(f.x - last[0], f.y - last[1]) < minDist) continue
     pointsBuf.push(makePoint(f.x, f.y, { ...stylus, pressure: f.pressure }))
     changed = true
@@ -1167,8 +1241,7 @@ function endGesture(e) {
       }
       const res = stampRawSegment(buf.rawCtx, pencilLastMid, pointsBuf[pointsBuf.length - 1], opts, pencilCarry)
       if (!res.empty) {
-        const burnish = pencilStrokeHasTilt ? 0.14 : 0.58
-        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, res.minX, res.minY, res.maxX, res.maxY, 1, burnish)
+        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, res.minX, res.minY, res.maxX, res.maxY, 1)
       }
     }
   }
@@ -1181,8 +1254,8 @@ function endGesture(e) {
   pencilCarry = 0
   pencilStampedCount = 0
   pencilLastMid = null
-  pencilStrokeHasTilt = false
   pencilFullRedrawLive = false
+  recentRawPts = []
   clearLiveDom()
   if (!pts.length) {
     clearLivePencilBuffers()

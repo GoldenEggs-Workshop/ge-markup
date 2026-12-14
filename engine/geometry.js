@@ -42,25 +42,17 @@ export function highlighterStampMetrics(size) {
   return { w, h, rx }
 }
 
-// Smooth Quadratic Bezier centerline path for uniform-width pens (fineliner & highlighter).
-// Runs corner-preserving spatial stabilization + RDP curve simplification to eliminate BOTH
-// iPad Apple Pencil diagonal grid wobble AND desktop mouse integer-pixel staircases.
-// When `sharpCorners` is true (highlighter), hard turns (>= ~56 deg) emit crisp corner vertices
-// (`L corner`) so SVG renders sharp chisel corners instead of rounded outer arcs.
+// Purely local Quadratic Bezier centerline path for uniform-width pens (fineliner & highlighter).
+// Uses strictly local smoothing with ZERO global RDP so already-drawn segments stay 100% rock-solid
+// while drawing (never shaking/wriggling!). When `sharpCorners` is true (highlighter), hard local turns
+// (>= ~60 deg over a local +/-2 chord) emit crisp corner vertices (`L corner`) instead of rounded arcs.
 export function centerlinePath(points, opts = {}) {
   if (!Array.isArray(points) || points.length < 2) return ''
   const sharpCorners = typeof opts === 'object' && opts !== null ? Boolean(opts.sharpCorners) : false
-  const simplifyEps =
-    typeof opts === 'object' && opts !== null && typeof opts.simplifyEps === 'number'
-      ? opts.simplifyEps
-      : sharpCorners
-        ? 2.2
-        : 0.45
-  const stabilized =
+  const pts =
     points.length >= 3
-      ? stabilizePoints(points, { step: 2.8, passes: sharpCorners ? 4 : 6, sharpCorners })
+      ? stabilizePoints(points, { step: sharpCorners ? 4.0 : 2.6, passes: 2 })
       : points
-  const pts = stabilized.length >= 4 ? simplifyPoints(stabilized, simplifyEps, 0) : stabilized
   if (pts.length < 2) return ''
   if (pts.length === 2) {
     return `M${round2(pts[0][0])},${round2(pts[0][1])}L${round2(pts[1][0])},${round2(pts[1][1])}`
@@ -70,22 +62,23 @@ export function centerlinePath(points, opts = {}) {
   const m0y = (pts[0][1] + pts[1][1]) / 2
   d += `L${round2(m0x)},${round2(m0y)}`
   for (let i = 1; i < pts.length - 1; i++) {
-    const prev = pts[i - 1]
     const cur = pts[i]
     const next = pts[i + 1]
     const mx = (cur[0] + next[0]) / 2
     const my = (cur[1] + next[1]) / 2
     let isCorner = false
     if (sharpCorners) {
-      const dx1 = cur[0] - prev[0]
-      const dy1 = cur[1] - prev[1]
-      const dx2 = next[0] - cur[0]
-      const dy2 = next[1] - cur[1]
+      const mPrev = pts[Math.max(0, i - 2)]
+      const mNext = pts[Math.min(pts.length - 1, i + 2)]
+      const dx1 = cur[0] - mPrev[0]
+      const dy1 = cur[1] - mPrev[1]
+      const dx2 = mNext[0] - cur[0]
+      const dy2 = mNext[1] - cur[1]
       const l1 = Math.hypot(dx1, dy1)
       const l2 = Math.hypot(dx2, dy2)
-      if (l1 > 3 && l2 > 3) {
+      if (l1 > 4 && l2 > 4) {
         const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
-        if (dot < 0.65) isCorner = true
+        if (dot < 0.5) isCorner = true
       }
     }
     if (isCorner) {
