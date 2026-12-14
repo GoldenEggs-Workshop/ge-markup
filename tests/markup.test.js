@@ -209,6 +209,19 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   assert.ok(hiCornerD.includes('L100,20') || /L99\.\d+,20|L100,20\.\d+/.test(hiCornerD), `expected sharp corner vertex in ${hiCornerD}`)
   assert.equal(hiCornerD.includes('Q100,20'), false, 'hard 90-deg highlighter corner must not round with Q')
 
+  // Highlighter trims tiny (<7px) touchdown jitter hook so wide flat `butt` start cap never rounds into an arc
+  const hiHookPts = [
+    [100, 100, 0.5],
+    [100.4, 102.2, 0.5],
+    [101.2, 103.8, 0.5],
+    [118, 100, 0.5],
+    [148, 100, 0.5],
+    [180, 100, 0.5],
+  ]
+  const hiHookD = centerlinePath(hiHookPts, { sharpCorners: true })
+  assert.equal(hiHookD.includes(',102.2'), false, 'start touchdown micro-hook must be straightened for flat highlighter start')
+  assert.equal(hiHookD.includes(',103.8'), false, 'start touchdown micro-hook y-offset must be trimmed')
+
   // Isotropic 2D One-Euro filter keeps exact X/Y symmetry on diagonal lines and tracks fast sweeps with low lag
   const oe = createStrokeFilter()
   const p0 = oe.filter(100, 100, 0.5, 10)

@@ -42,17 +42,50 @@ export function highlighterStampMetrics(size) {
   return { w, h, rx }
 }
 
+// Trim tiny (<7px) touchdown/lift-off micro-hooks on wide flat-cap highlighters so a 2px initial nudge
+// never curves a 26px-wide stroke into a round 13px arc at the start or end cap.
+function trimChiselEndHooks(points) {
+  if (points.length < 3) return points
+  let out = points
+  // Trim start micro-hook (within first 7px)
+  let startAnchor = -1
+  for (let i = 1; i < out.length; i++) {
+    if (Math.hypot(out[i][0] - out[0][0], out[i][1] - out[0][1]) >= 7) {
+      startAnchor = i
+      break
+    }
+  }
+  if (startAnchor >= 2) {
+    out = [out[0], ...out.slice(startAnchor)]
+  }
+  // Trim end micro-hook (within last 6px)
+  const last = out[out.length - 1]
+  let endAnchor = -1
+  for (let i = out.length - 2; i >= 0; i--) {
+    if (Math.hypot(last[0] - out[i][0], last[1] - out[i][1]) >= 6) {
+      endAnchor = i
+      break
+    }
+  }
+  if (endAnchor >= 0 && endAnchor <= out.length - 3) {
+    out = [...out.slice(0, endAnchor + 1), last]
+  }
+  return out
+}
+
 // Purely local Quadratic Bezier centerline path for uniform-width pens (fineliner & highlighter).
 // Uses strictly local smoothing with ZERO global RDP so already-drawn segments stay 100% rock-solid
 // while drawing (never shaking/wriggling!). When `sharpCorners` is true (highlighter), hard local turns
-// (>= ~60 deg over a local +/-2 chord) emit crisp corner vertices (`L corner`) instead of rounded arcs.
+// (>= ~60 deg over a local +/-2 chord) emit crisp corner vertices (`L corner`) instead of rounded arcs,
+// and micro touchdown/lift hooks are straightened so flat `butt` caps never curve into round ends.
 export function centerlinePath(points, opts = {}) {
   if (!Array.isArray(points) || points.length < 2) return ''
   const sharpCorners = typeof opts === 'object' && opts !== null ? Boolean(opts.sharpCorners) : false
+  const src = sharpCorners ? trimChiselEndHooks(points) : points
   const pts =
-    points.length >= 3
-      ? stabilizePoints(points, { step: sharpCorners ? 4.0 : 2.6, passes: 2 })
-      : points
+    src.length >= 3
+      ? stabilizePoints(src, { step: sharpCorners ? 4.5 : 2.6, passes: 2 })
+      : src
   if (pts.length < 2) return ''
   if (pts.length === 2) {
     return `M${round2(pts[0][0])},${round2(pts[0][1])}L${round2(pts[1][0])},${round2(pts[1][1])}`

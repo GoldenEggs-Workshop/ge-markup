@@ -996,9 +996,14 @@ function onPointerEnter(e) {
 
 function onPointerDown(e) {
   if (ignoreEvent(e)) return
-  // Never let an orphaned/stale pointerId or resting palm lock out Apple Pencil on iPadOS Safari!
-  if (activePointer !== null && activePointer !== e.pointerId) {
-    if (e.pointerType === 'pen' || activePointerType === 'touch' || Date.now() - lastActiveTs > 450) {
+  // Never let an orphaned/stale gesture (same OR different pointerId) lock out a fresh stroke or eraser drag!
+  if (activePointer !== null || drawingNow || erasingNow) {
+    if (
+      activePointer === e.pointerId ||
+      e.pointerType === 'pen' ||
+      activePointerType === 'touch' ||
+      Date.now() - lastActiveTs > 450
+    ) {
       endGesture()
     } else {
       return
@@ -1108,15 +1113,38 @@ function onPointerMove(e) {
   emitCursorThrottled(x, y, e.buttons > 0)
 
   if (e.pointerId !== activePointer) {
-    if (e.pointerType !== 'touch') {
-      updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
-      if (props.tool.kind === 'eraser' && !erasingNow) scheduleHoverErasePreview()
+    // Critical iPadOS Apple Pencil Hover recovery:
+    // Safari 16+ sporadically swallows `pointerdown` (or switches pointerId across the Hover -> Contact
+    // boundary) on the first stroke after hovering or tapping the toolbar. Auto-recover immediately when
+    // the stylus/finger is genuinely pressed on glass!
+    const penTouching = e.pointerType === 'pen' && (e.buttons > 0 || (typeof e.pressure === 'number' && e.pressure > 0))
+    const touchTouching = e.pointerType === 'touch' && e.buttons > 0
+    if (activePointer === null && (penTouching || touchTouching)) {
+      onPointerDown(e)
+      return
     }
-    return
+    if (activePointer !== null && activePointerType === 'pen' && penTouching) {
+      activePointer = e.pointerId
+    } else {
+      if (e.pointerType !== 'touch') {
+        updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
+        if (props.tool.kind === 'eraser' && !erasingNow) scheduleHoverErasePreview()
+      }
+      return
+    }
   }
-  if (e.pointerType === 'mouse' && e.buttons === 0) {
+  // If mouse or Apple Pencil returned to hover (buttons=0, pressure=0) after a missed pointerup, finish cleanly.
+  if (
+    (e.pointerType === 'mouse' && e.buttons === 0) ||
+    (e.pointerType === 'pen' && e.buttons === 0 && (!e.pressure || e.pressure <= 0))
+  ) {
     endGesture(e)
     return
+  }
+  if (e.pointerType !== 'mouse') {
+    try {
+      e.preventDefault()
+    } catch {}
   }
   lastActiveTs = Date.now()
 
@@ -1203,7 +1231,8 @@ function onPointerMove(e) {
       : ev.timeStamp || frameTs
     const f = strokeFilter.filter(pt.x, pt.y, stylus.pressure, sampleTs)
     const last = pointsBuf[pointsBuf.length - 1]
-    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.5) : 1.5
+    const minDist =
+      props.tool.pen === 'highlighter' ? 3.0 : props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.5) : 1.5
     if (last && Math.hypot(f.x - last[0], f.y - last[1]) < minDist) continue
     pointsBuf.push(makePoint(f.x, f.y, { ...stylus, pressure: f.pressure }))
     changed = true
@@ -1317,6 +1346,13 @@ function onGlobalPointerEnd(e) {
 function onWindowBlur() {
   if (activePointer !== null) endGesture()
 }
+
+watch(
+  () => [props.tool.kind, props.tool.pen],
+  () => {
+    if (activePointer !== null || drawingNow || erasingNow) endGesture()
+  },
+)
 
 watch(
   () => [props.tool.kind, props.tool.pen, props.tool.size, props.tool.color, props.tool.opacity, props.disabled],
