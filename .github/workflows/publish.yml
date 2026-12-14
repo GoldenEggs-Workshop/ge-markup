@@ -25,15 +25,8 @@ jobs:
           npm ci
           npm test
 
-      - name: Publish @goldeneggs/markup to npm (OIDC Trusted Publishing / optional NPM_TOKEN)
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "$NPM_TOKEN" ]; then
-            npm publish --registry=https://registry.npmjs.org --access public --provenance --//registry.npmjs.org/:_authToken="$NPM_TOKEN"
-          else
-            npm publish --registry=https://registry.npmjs.org --access public --provenance
-          fi
+      - name: Publish @goldeneggs/markup to npm via OIDC Trusted Publishing
+        run: npm publish --registry=https://registry.npmjs.org --access public --provenance
 
       - name: Trigger npmmirror sync
         if: success()
