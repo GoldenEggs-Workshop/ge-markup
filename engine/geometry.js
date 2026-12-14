@@ -208,7 +208,8 @@ export function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
 export function strokeHitsSegment(stroke, ax, ay, bx, by, radius = 10) {
   const pts = stroke?.points
   if (!Array.isArray(pts) || !pts.length || stroke.erase || stroke.pen === 'text') return false
-  const pad = Math.max(4, radius) + (stroke.size || 4) * 0.5
+  const tiltPad = stroke.pen === 'pencil' ? strokeAvgTilt(stroke) * 10 : 0
+  const pad = Math.max(4, radius) + (stroke.size || 4) * 0.5 + tiltPad
   const padSq = pad * pad
 
   const segMinX = Math.min(ax, bx) - pad

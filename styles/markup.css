@@ -17,7 +17,24 @@
   pointer-events: none;
 }
 
+.gm-surface-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.gm-pencil-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
 .gm-surface {
+  position: relative;
+  z-index: 1;
   display: block;
   -webkit-tap-highlight-color: transparent;
 }

@@ -5,7 +5,6 @@ import {
   eraseLayers,
   nextId,
   PEN_BY_ID,
-  pencilEffectiveOpacity,
   polylinePath,
   runPoints,
   strokeAvgTilt,
@@ -13,7 +12,7 @@ import {
   strokePath,
 } from '../engine/index.js'
 import { isPaleHex } from '../utils/colors.js'
-import { getGraphiteTile, graphiteKey } from '../utils/graphite.js'
+import { drawPencilStroke, safeCanvasDpr, stampPencilSegment } from '../utils/pencilCanvas.js'
 
 const props = defineProps({
   strokes: { type: Array, default: () => [] },
@@ -30,7 +29,11 @@ const props = defineProps({
 
 const emit = defineEmits(['commit', 'erase', 'live', 'cursor', 'stylus', 'interact'])
 
+const TILT_START_DEG = 50
+const TILT_FULL_DEG = 72
+
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
+const pencilCanvasEl = ref(null)
 const svgEl = ref(null)
 const livePathEl = ref(null)
 const liveDotEl = ref(null)
@@ -74,13 +77,14 @@ function cachedStrokeBounds(st) {
     if (x > maxX) maxX = x
     if (y > maxY) maxY = y
   }
-  const half = (st.size || 4) * 0.5
+  const tiltPad = st.pen === 'pencil' ? strokeAvgTilt(st) * 12 : 0
+  const half = (st.size || 4) * 0.5 + tiltPad
   const b = { minX: minX - half, minY: minY - half, maxX: maxX + half, maxY: maxY + half }
   boundsCache.set(pts, { size: st.size, b })
   return b
 }
 
-// Direct DOM element map for zero-re-render 120fps eraser hover & drag dimming!
+// Direct DOM element map for zero-re-render 120fps SVG eraser hover & drag dimming
 const strokeElMap = new Map()
 function bindStrokeEl(id, el) {
   if (el) strokeElMap.set(id, el)
@@ -100,6 +104,9 @@ let straight = null
 let realPressure = false
 let liveRaf = 0
 let liveDirty = false
+let pencilCarry = 0
+let pencilStampedCount = 0
+let pencilFullRedrawLive = false
 let lastLiveTs = 0
 let lastCursorTs = 0
 let lastStylusTs = 0
@@ -109,6 +116,9 @@ let lastHoverTilt = 0
 let lastHoverAzimuth = null
 let cursorVisible = false
 let cachedMetric = null
+let canvasDpr = 1
+let canvasW = 0
+let canvasH = 0
 
 function refreshMetric() {
   const el = svgEl.value
@@ -174,6 +184,7 @@ function readTiltFromEvent(e) {
 }
 
 // Extract normalized stylus pressure & tilt with parent-event fallback for Safari getCoalescedEvents() bug.
+// Normal handwriting posture (<= 50 deg from vertical) produces tilt = 0; only > 50 deg engages side shading.
 function extractStylus(ev, parentEv = null) {
   const src = ev || parentEv
   if (!src || (src.pointerType !== 'pen' && parentEv?.pointerType !== 'pen')) {
@@ -194,7 +205,10 @@ function extractStylus(ev, parentEv = null) {
       azimuth = parentTilt.azimuth
     }
   }
-  const tilt = tiltDeg > 24 ? Math.min(1, Math.round(((tiltDeg - 24) / 36) * 100) / 100) : 0
+  const tilt =
+    tiltDeg > TILT_START_DEG
+      ? Math.min(1, Math.round(((tiltDeg - TILT_START_DEG) / (TILT_FULL_DEG - TILT_START_DEG)) * 100) / 100)
+      : 0
   const azRounded = typeof azimuth === 'number' ? Math.round(azimuth * 100) / 100 : null
   return { isPen: true, hasRealPressure, pressure: rawP, tilt, tiltDeg: Math.round(tiltDeg), azimuth: azRounded }
 }
@@ -215,36 +229,48 @@ function makePoint(x, y, stylus) {
   return [x, y, stylus.pressure]
 }
 
-// GPU-cached procedural paper-tooth graphite patterns (zero CPU feTurbulence filters!)
-const graphitePatterns = computed(() => {
-  const map = new Map()
-  const add = (color, shading) => {
-    const key = graphiteKey(color, shading)
-    if (map.has(key)) return
-    const url = getGraphiteTile(color, shading)
-    if (!url) return
-    map.set(key, { id: `gp-${uid}-${map.size}`, key, url })
+// High-DPI Canvas 2D pencil layer management (authentic granular 2B graphite + 120fps O(1) incremental stamping)
+function getPencilCtx() {
+  const canvas = pencilCanvasEl.value
+  const w = Math.max(1, Math.round(props.board?.w || 0))
+  const h = Math.max(1, Math.round(props.board?.h || 0))
+  if (!canvas || !w || !h) return null
+  const dpr = safeCanvasDpr(w, h)
+  const bw = Math.round(w * dpr)
+  const bh = Math.round(h * dpr)
+  if (canvas.width !== bw || canvas.height !== bh || canvasDpr !== dpr || canvasW !== w || canvasH !== h) {
+    canvas.width = bw
+    canvas.height = bh
+    canvasDpr = dpr
+    canvasW = w
+    canvasH = h
   }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  return ctx
+}
+
+function redrawPencilCanvas() {
+  const ctx = getPencilCtx()
+  if (!ctx) return
+  ctx.clearRect(0, 0, canvasW, canvasH)
   const list = Array.isArray(props.strokes) ? props.strokes : []
   for (let i = 0; i < list.length; i++) {
     const st = list[i]
     if (!st || st.erase || st.pen !== 'pencil') continue
-    add(st.color || '#111111', strokeAvgTilt(st) > 0.22)
+    const scale = erasingIdSet.has(st.id) ? 0.16 : hoverEraseId === st.id ? 0.42 : 1
+    drawPencilStroke(ctx, st, scale)
   }
-  // Pre-warm both upright & shading patterns for active pencil color so live strokes never mutate <defs>.
-  if (props.tool.kind === 'pen' && props.tool.pen === 'pencil') {
-    const c = props.tool.color || '#111111'
-    add(c, false)
-    add(c, true)
+  ctx.globalAlpha = 1
+}
+
+function hasPencilId(id) {
+  const list = Array.isArray(props.strokes) ? props.strokes : []
+  for (let i = 0; i < list.length; i++) {
+    if (list[i]?.id === id) return list[i].pen === 'pencil'
   }
-  return map
-})
-
-const graphitePatternList = computed(() => [...graphitePatterns.value.values()])
-
-function graphiteFill(color, shading) {
-  const entry = graphitePatterns.value.get(graphiteKey(color, shading))
-  return entry ? `url(#${entry.id})` : color || '#111111'
+  return false
 }
 
 // Direct-DOM 120fps cursor updater (zero Vue re-renders while hovering Apple Pencil or mouse!)
@@ -283,11 +309,10 @@ function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
   let ry = rx
   let deg = 0
   let tilted = false
-  if (props.tool.kind === 'pen' && props.tool.pen === 'pencil' && tilt > 0.05) {
-    const preset = PEN_BY_ID.pencil
-    const sideBoost = Math.max(rx * (preset.tiltSpread || 3.8), preset.tiltMinSide || 9.5) * Math.pow(tilt, 1.1)
-    rx = rx + sideBoost
-    ry = ry + sideBoost * 0.42
+  if (props.tool.kind === 'pen' && props.tool.pen === 'pencil' && tilt > 0.02) {
+    const sz = props.tool.size || 3
+    rx = Math.max(sz * 3.4, 15) * (0.38 + tilt * 0.92) * 0.5
+    ry = Math.max(sz * 1.15, 4.4) * (0.72 + tilt * 0.42) * 0.5
     deg = azimuth !== null ? Math.round((azimuth * 180) / Math.PI) : 0
     tilted = true
   }
@@ -330,26 +355,65 @@ function renderLiveDom() {
   liveDirty = false
   const preset = PEN_BY_ID[props.tool.pen] || PEN_BY_ID.pen
   const size = props.tool.size || preset.defaultSize
+  const color = props.tool.color || '#111111'
+
+  // Pencil renders incrementally in O(1) on the Canvas 2D graphite brush engine!
+  if (preset.texture === 'graphite') {
+    const ctx = getPencilCtx()
+    if (!ctx) return
+    const opts = {
+      color,
+      size,
+      opacity: props.tool.opacity ?? preset.defaultOpacity,
+      simulatePressure: !realPressure,
+    }
+    if (pencilFullRedrawLive) {
+      pencilFullRedrawLive = false
+      redrawPencilCanvas()
+      pencilCarry = 0
+      if (pointsBuf.length === 1) {
+        stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0)
+      } else {
+        for (let i = 1; i < pointsBuf.length; i++) {
+          pencilCarry = stampPencilSegment(ctx, pointsBuf[i - 1], pointsBuf[i], opts, pencilCarry)
+        }
+      }
+      pencilStampedCount = pointsBuf.length
+      ctx.globalAlpha = 1
+      return
+    }
+    if (pencilStampedCount === 0) {
+      stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0)
+      pencilStampedCount = 1
+    }
+    while (pencilStampedCount < pointsBuf.length) {
+      pencilCarry = stampPencilSegment(
+        ctx,
+        pointsBuf[pencilStampedCount - 1],
+        pointsBuf[pencilStampedCount],
+        opts,
+        pencilCarry,
+      )
+      pencilStampedCount++
+    }
+    ctx.globalAlpha = 1
+    return
+  }
+
+  // Vector pens (pen, fineliner, highlighter) render directly onto SVG live path element.
   const shape = {
     ...(props.tool.shape || {}),
     simulatePressure: preset.ignorePressure ? false : !realPressure,
   }
   const d = strokePath(preset.id, size, pointsBuf, false, shape)
-  const isGraphite = preset.texture === 'graphite'
-  const color = props.tool.color || '#111111'
-  const tempStroke = isGraphite
-    ? { pen: 'pencil', opacity: props.tool.opacity ?? preset.defaultOpacity, points: pointsBuf, shape }
-    : null
-  const isShading = isGraphite && strokeAvgTilt(tempStroke) > 0.22
-  const fill = isGraphite ? graphiteFill(color, isShading) : color
-  const opacity = String(isGraphite ? pencilEffectiveOpacity(tempStroke) : (props.tool.opacity ?? 1))
+  const opacity = String(props.tool.opacity ?? preset.defaultOpacity)
   const blend = preset.blend === 'multiply' ? 'multiply' : ''
 
   const pathNode = livePathEl.value
   const dotNode = liveDotEl.value
   if (d && pathNode) {
     pathNode.setAttribute('d', d)
-    pathNode.setAttribute('fill', fill)
+    pathNode.setAttribute('fill', color)
     pathNode.setAttribute('fill-opacity', opacity)
     pathNode.style.mixBlendMode = blend
     dotNode?.setAttribute('r', '0')
@@ -358,7 +422,7 @@ function renderLiveDom() {
     dotNode.setAttribute('cx', String(pointsBuf[0][0]))
     dotNode.setAttribute('cy', String(pointsBuf[0][1]))
     dotNode.setAttribute('r', String(dotRadius(size)))
-    dotNode.setAttribute('fill', fill)
+    dotNode.setAttribute('fill', color)
     dotNode.setAttribute('fill-opacity', opacity)
     dotNode.style.mixBlendMode = blend
   }
@@ -406,15 +470,20 @@ function emitCursorThrottled(x, y, active) {
 
 function setHoverEraseDom(nextId) {
   if (hoverEraseId === nextId) return
-  if (hoverEraseId !== null && !erasingIdSet.has(hoverEraseId)) {
-    const prevEl = strokeElMap.get(hoverEraseId)
+  const prevId = hoverEraseId
+  let needCanvas = false
+  if (prevId !== null && !erasingIdSet.has(prevId)) {
+    const prevEl = strokeElMap.get(prevId)
     if (prevEl) prevEl.style.opacity = ''
+    else if (hasPencilId(prevId)) needCanvas = true
   }
   hoverEraseId = nextId
   if (nextId !== null && !erasingIdSet.has(nextId)) {
     const nextEl = strokeElMap.get(nextId)
     if (nextEl) nextEl.style.opacity = '0.42'
+    else if (hasPencilId(nextId)) needCanvas = true
   }
+  if (needCanvas) redrawPencilCanvas()
 }
 
 function clearEraseVisuals() {
@@ -422,15 +491,17 @@ function clearEraseVisuals() {
     cancelAnimationFrame(hoverEraseRaf)
     hoverEraseRaf = 0
   }
+  const hadPencil = (hoverEraseId !== null && hasPencilId(hoverEraseId)) || [...erasingIdSet].some(hasPencilId)
   setHoverEraseDom(null)
   for (const id of erasingIdSet) {
     const el = strokeElMap.get(id)
     if (el) el.style.opacity = ''
   }
   erasingIdSet.clear()
+  if (hadPencil) redrawPencilCanvas()
 }
 
-// Whole-stroke object eraser: fast AABB pre-filter + exact segment hit test + direct-DOM fade (0 Vue re-renders!)
+// Whole-stroke object eraser: fast AABB pre-filter + exact segment hit test + direct fade (0 Vue re-renders!)
 function sweepErase(ax, ay, bx, by) {
   const radius = Math.max(6, (props.tool.size || 18) / 2)
   const minX = Math.min(ax, bx) - radius
@@ -438,6 +509,7 @@ function sweepErase(ax, ay, bx, by) {
   const minY = Math.min(ay, by) - radius
   const maxY = Math.max(ay, by) + radius
   const list = Array.isArray(props.strokes) ? props.strokes : []
+  let touchedPencil = false
   for (let i = 0; i < list.length; i++) {
     const st = list[i]
     if (!st || st.erase || st.pen === 'text' || erasingIdSet.has(st.id)) continue
@@ -445,10 +517,15 @@ function sweepErase(ax, ay, bx, by) {
     if (!b || b.maxX < minX || b.minX > maxX || b.maxY < minY || b.minY > maxY) continue
     if (strokeHitsSegment(st, ax, ay, bx, by, radius)) {
       erasingIdSet.add(st.id)
-      const el = strokeElMap.get(st.id)
-      if (el) el.style.opacity = '0.16'
+      if (st.pen === 'pencil') {
+        touchedPencil = true
+      } else {
+        const el = strokeElMap.get(st.id)
+        if (el) el.style.opacity = '0.16'
+      }
     }
   }
+  if (touchedPencil) redrawPencilCanvas()
 }
 
 function scheduleHoverErasePreview() {
@@ -507,6 +584,9 @@ function onPointerDown(e) {
   drawingNow = true
   straight = null
   realPressure = false
+  pencilCarry = 0
+  pencilStampedCount = 0
+  pencilFullRedrawLive = false
   const stylus = extractStylus(e)
   if (stylus.hasRealPressure) realPressure = true
   if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
@@ -589,13 +669,14 @@ function onPointerMove(e) {
             )
           : run),
       ]
+      pencilFullRedrawLive = true
       changed = true
       continue
     }
 
     straight = null
     const last = pointsBuf[pointsBuf.length - 1]
-    const minDist = stylus.tilt > 0.2 ? 2.6 : 1.8
+    const minDist = stylus.tilt > 0.05 ? 2.6 : 1.8
     if (last && Math.hypot(pt.x - last[0], pt.y - last[1]) < minDist) continue
     pointsBuf.push(makePoint(pt.x, pt.y, stylus))
     changed = true
@@ -621,10 +702,15 @@ function endGesture(e) {
   }
 
   if (!drawingNow) return
+  // Flush any pending live pencil segments before committing so there's zero frame flicker.
+  if (liveDirty) renderLiveDom()
   drawingNow = false
   straight = null
   const pts = pointsBuf
   pointsBuf = []
+  pencilCarry = 0
+  pencilStampedCount = 0
+  pencilFullRedrawLive = false
   clearLiveDom()
   if (!pts.length) return
   emit('commit', buildStroke(pts))
@@ -647,11 +733,16 @@ watch(
 )
 
 watch(
-  () => [props.board.w, props.board.h],
-  invalidateMetric,
+  () => [props.strokes, props.board.w, props.board.h, props.theme],
+  () => {
+    invalidateMetric()
+    redrawPencilCanvas()
+  },
+  { flush: 'post' },
 )
 
 onMounted(() => {
+  redrawPencilCanvas()
   window.addEventListener('resize', invalidateMetric, { passive: true })
   window.addEventListener('scroll', invalidateMetric, { passive: true, capture: true })
 })
@@ -663,189 +754,180 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', invalidateMetric, { capture: true })
 })
 
+// Vector SVG layers handle pen, fineliner, and highlighter (pencil renders on the dedicated Canvas 2D layer).
 const renderedLayers = computed(() => {
   const all = Array.isArray(props.strokes) ? props.strokes : []
-  return eraseLayers(all).map((layer) => ({
-    erasers: layer.erasers.map((i) => ({
-      d: polylinePath(all[i].points),
-      width: all[i].size,
-    })),
-    ink: layer.ink.map((i) => {
-      const st = all[i]
-      const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
-      const isGraphite = preset.texture === 'graphite'
-      const isShading = isGraphite && strokeAvgTilt(st) > 0.22
-      const opacity = isGraphite ? pencilEffectiveOpacity(st) : (st.opacity ?? 1)
-      const color = st.color || '#111111'
-      return {
-        id: st.id ?? i,
-        d: cachedStrokePath(st),
-        fill: isGraphite ? graphiteFill(color, isShading) : color,
-        opacity,
-        blend: preset.blend === 'multiply',
-        dot: st.points?.length ? { x: st.points[0][0], y: st.points[0][1], r: dotRadius(st.size || 4) } : null,
-      }
-    }),
-  }))
+  return eraseLayers(all)
+    .map((layer) => ({
+      erasers: layer.erasers.map((i) => ({
+        d: polylinePath(all[i].points),
+        width: all[i].size,
+      })),
+      ink: layer.ink
+        .filter((i) => all[i]?.pen !== 'pencil')
+        .map((i) => {
+          const st = all[i]
+          const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
+          return {
+            id: st.id ?? i,
+            d: cachedStrokePath(st),
+            fill: st.color || '#111111',
+            opacity: st.opacity ?? 1,
+            blend: preset.blend === 'multiply',
+            dot: st.points?.length ? { x: st.points[0][0], y: st.points[0][1], r: dotRadius(st.size || 4) } : null,
+          }
+        }),
+    }))
+    .filter((l) => l.ink.length > 0)
+})
+
+const wrapStyle = computed(() => {
+  if (!props.background || props.background === 'transparent') return undefined
+  if (props.background === 'checker') {
+    return {
+      background: 'repeating-conic-gradient(#ececec 0% 25%, #fff 0% 50%) 0 0 / 16px 16px',
+    }
+  }
+  return { background: props.background }
 })
 </script>
 
 <template>
-  <svg
-    ref="svgEl"
-    width="100%"
-    height="100%"
-    :viewBox="`0 0 ${board.w} ${board.h}`"
-    class="gm-surface"
-    :style="{
-      pointerEvents: disabled ? 'none' : undefined,
-      touchAction: disabled ? 'auto' : 'none',
-      userSelect: disabled ? 'auto' : 'none',
-      WebkitUserSelect: disabled ? 'auto' : 'none',
-      cursor: disabled ? 'default' : showBrushCursor ? 'none' : 'crosshair',
-    }"
-    @pointerenter="onPointerEnter"
-    @pointerdown="onPointerDown"
-    @pointermove="onPointerMove"
-    @pointerup="endGesture"
-    @pointercancel="endGesture"
-    @pointerleave="onPointerLeave"
-    @contextmenu.prevent
-  >
-    <defs>
-      <!-- GPU-cached procedural paper-tooth graphite tiles (zero CPU feTurbulence filters!) -->
-      <pattern
-        v-for="gp in graphitePatternList"
-        :id="gp.id"
-        :key="gp.key"
-        width="128"
-        height="128"
-        patternUnits="userSpaceOnUse"
-      >
-        <image :href="gp.url" width="128" height="128" />
-      </pattern>
+  <div class="gm-surface-wrap" :style="wrapStyle">
+    <!-- Dedicated 120fps High-DPI Canvas 2D layer for realistic granular graphite pencil strokes -->
+    <canvas ref="pencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
 
-      <pattern v-if="background === 'checker'" :id="`c-${uid}`" width="16" height="16" patternUnits="userSpaceOnUse">
-        <rect width="16" height="16" fill="#fff" />
-        <rect width="8" height="8" fill="#ececec" />
-        <rect x="8" y="8" width="8" height="8" fill="#ececec" />
-      </pattern>
+    <!-- Crisp Vector SVG layer for pen, fineliner, highlighter, and direct-DOM hover cursor -->
+    <svg
+      ref="svgEl"
+      width="100%"
+      height="100%"
+      :viewBox="`0 0 ${board.w} ${board.h}`"
+      class="gm-surface"
+      :style="{
+        pointerEvents: disabled ? 'none' : undefined,
+        touchAction: disabled ? 'auto' : 'none',
+        userSelect: disabled ? 'auto' : 'none',
+        WebkitUserSelect: disabled ? 'auto' : 'none',
+        cursor: disabled ? 'default' : showBrushCursor ? 'none' : 'crosshair',
+      }"
+      @pointerenter="onPointerEnter"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="endGesture"
+      @pointercancel="endGesture"
+      @pointerleave="onPointerLeave"
+      @contextmenu.prevent
+    >
+      <defs>
+        <clipPath :id="`b-${uid}`">
+          <rect x="0" y="0" :width="board.w" :height="board.h" />
+        </clipPath>
+      </defs>
 
-      <clipPath :id="`b-${uid}`">
-        <rect x="0" y="0" :width="board.w" :height="board.h" />
-      </clipPath>
-    </defs>
+      <g>
+        <g :clip-path="`url(#b-${uid})`">
+          <template v-for="(layer, li) in renderedLayers" :key="li">
+            <g :mask="layer.erasers.length ? `url(#e-${uid}-${li})` : undefined">
+              <defs v-if="layer.erasers.length">
+                <mask
+                  :id="`e-${uid}-${li}`"
+                  maskUnits="userSpaceOnUse"
+                  x="0"
+                  y="0"
+                  :width="board.w"
+                  :height="board.h"
+                >
+                  <rect x="0" y="0" :width="board.w" :height="board.h" fill="#fff" />
+                  <path
+                    v-for="(c, ci) in layer.erasers"
+                    :key="ci"
+                    :d="c.d"
+                    fill="none"
+                    stroke="#000"
+                    :stroke-width="c.width"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </mask>
+              </defs>
 
-    <g>
-      <rect
-        v-if="background && background !== 'transparent'"
-        x="0"
-        y="0"
-        :width="board.w"
-        :height="board.h"
-        :fill="background === 'checker' ? `url(#c-${uid})` : background"
-      />
-      <g :clip-path="`url(#b-${uid})`">
-        <template v-for="(layer, li) in renderedLayers" :key="li">
-          <g :mask="layer.erasers.length ? `url(#e-${uid}-${li})` : undefined">
-            <defs v-if="layer.erasers.length">
-              <mask
-                :id="`e-${uid}-${li}`"
-                maskUnits="userSpaceOnUse"
-                x="0"
-                y="0"
-                :width="board.w"
-                :height="board.h"
-              >
-                <rect x="0" y="0" :width="board.w" :height="board.h" fill="#fff" />
+              <template v-for="s in layer.ink" :key="s.id">
                 <path
-                  v-for="(c, ci) in layer.erasers"
-                  :key="ci"
-                  :d="c.d"
-                  fill="none"
-                  stroke="#000"
-                  :stroke-width="c.width"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
+                  v-if="s.d"
+                  :ref="(el) => bindStrokeEl(s.id, el)"
+                  :d="s.d"
+                  :fill="s.fill"
+                  :fill-opacity="s.opacity"
+                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
                 />
-              </mask>
-            </defs>
+                <circle
+                  v-else-if="s.dot"
+                  :ref="(el) => bindStrokeEl(s.id, el)"
+                  :cx="s.dot.x"
+                  :cy="s.dot.y"
+                  :r="s.dot.r"
+                  :fill="s.fill"
+                  :fill-opacity="s.opacity"
+                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                />
+              </template>
+            </g>
+          </template>
 
-            <template v-for="s in layer.ink" :key="s.id">
-              <path
-                v-if="s.d"
-                :ref="(el) => bindStrokeEl(s.id, el)"
-                :d="s.d"
-                :fill="s.fill"
-                :fill-opacity="s.opacity"
-                :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
-              />
-              <circle
-                v-else-if="s.dot"
-                :ref="(el) => bindStrokeEl(s.id, el)"
-                :cx="s.dot.x"
-                :cy="s.dot.y"
-                :r="s.dot.r"
-                :fill="s.fill"
-                :fill-opacity="s.opacity"
-                :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
-              />
-            </template>
-          </g>
-        </template>
-
-        <!-- Direct-DOM rAF-batched live stroke (0 Vue re-renders while drawing!) -->
-        <path ref="livePathEl" d="" fill="none" />
-        <circle ref="liveDotEl" cx="0" cy="0" r="0" fill="none" />
-      </g>
-
-      <!-- Direct-DOM 120fps brush / tilted pencil shading ellipse / whole-stroke eraser cursor -->
-      <g
-        v-if="cursorEnabled"
-        ref="cursorGroupEl"
-        opacity="0"
-        style="transition: opacity 110ms ease"
-        pointer-events="none"
-      >
-        <g ref="cursorTransformEl" transform="translate(-9999 -9999)">
-          <ellipse
-            v-if="!cursorOnDark"
-            ref="cursorOuterEl"
-            cx="0"
-            cy="0"
-            rx="4"
-            ry="4"
-            fill="none"
-            stroke="rgba(255,255,255,0.92)"
-            stroke-width="3"
-          />
-          <ellipse
-            ref="cursorInnerEl"
-            cx="0"
-            cy="0"
-            rx="4"
-            ry="4"
-            :fill="tool.kind === 'eraser' ? (cursorOnDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)') : 'none'"
-            :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
-            stroke-width="1"
-          />
+          <!-- Direct-DOM rAF-batched live stroke for vector pens (0 Vue re-renders while drawing!) -->
+          <path ref="livePathEl" d="" fill="none" />
+          <circle ref="liveDotEl" cx="0" cy="0" r="0" fill="none" />
         </g>
-        <template v-if="tool.kind === 'eraser'">
-          <path
-            v-if="!cursorOnDark"
-            ref="cursorCrossOuterEl"
-            d=""
-            stroke="rgba(255,255,255,0.9)"
-            stroke-width="2.5"
-          />
-          <path
-            ref="cursorCrossInnerEl"
-            d=""
-            :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
-            stroke-width="1"
-          />
-        </template>
+
+        <!-- Direct-DOM 120fps brush / tilted pencil shading ellipse / whole-stroke eraser cursor -->
+        <g
+          v-if="cursorEnabled"
+          ref="cursorGroupEl"
+          opacity="0"
+          style="transition: opacity 110ms ease"
+          pointer-events="none"
+        >
+          <g ref="cursorTransformEl" transform="translate(-9999 -9999)">
+            <ellipse
+              v-if="!cursorOnDark"
+              ref="cursorOuterEl"
+              cx="0"
+              cy="0"
+              rx="4"
+              ry="4"
+              fill="none"
+              stroke="rgba(255,255,255,0.92)"
+              stroke-width="3"
+            />
+            <ellipse
+              ref="cursorInnerEl"
+              cx="0"
+              cy="0"
+              rx="4"
+              ry="4"
+              :fill="tool.kind === 'eraser' ? (cursorOnDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)') : 'none'"
+              :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
+              stroke-width="1"
+            />
+          </g>
+          <template v-if="tool.kind === 'eraser'">
+            <path
+              v-if="!cursorOnDark"
+              ref="cursorCrossOuterEl"
+              d=""
+              stroke="rgba(255,255,255,0.9)"
+              stroke-width="2.5"
+            />
+            <path
+              ref="cursorCrossInnerEl"
+              d=""
+              :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
+              stroke-width="1"
+            />
+          </template>
+        </g>
       </g>
-    </g>
-  </svg>
+    </svg>
+  </div>
 </template>
