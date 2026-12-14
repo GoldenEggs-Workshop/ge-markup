@@ -162,7 +162,7 @@ let rawPencilCanvas = null
 let rawPencilCtx = null
 let renderedPencils = [] // [{ id, color }] currently painted on main pencil canvas (O(1) incremental commits!)
 let renderedTheme = ''
-const strokeFilter = createStrokeFilter({ minCutoff: 1.8, beta: 0.015, dCutoff: 2.5 })
+const strokeFilter = createStrokeFilter({ minCutoff: 5.5, beta: 0.22, dCutoff: 3.0 })
 
 function refreshMetric() {
   const el = svgEl.value
@@ -1119,7 +1119,7 @@ function onPointerMove(e) {
     straight = null
     const f = strokeFilter.filter(pt.x, pt.y, stylus.pressure, ev.timeStamp || e.timeStamp || performance.now())
     const last = pointsBuf[pointsBuf.length - 1]
-    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.6) : 2.0
+    const minDist = props.tool.pen === 'pencil' ? (stylus.tilt > 0.02 ? 2.4 : 1.4) : 1.4
     if (last && Math.hypot(f.x - last[0], f.y - last[1]) < minDist) continue
     pointsBuf.push(makePoint(f.x, f.y, { ...stylus, pressure: f.pressure }))
     changed = true

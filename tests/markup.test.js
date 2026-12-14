@@ -36,6 +36,7 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
     PENS.map((p) => p.shortcut),
     ['1', '2', '3', '4'],
   )
+  assert.equal(PENS.some((p) => 'key' in p), false, 'legacy letter pen shortcuts should be removed')
   assert.equal(PEN_BY_ID.pencil.defaultOpacity, 1)
   assert.equal(PEN_BY_ID.pencil.texture, 'graphite')
   assert.equal(PEN_BY_ID.fineliner.ignorePressure, true)
@@ -216,7 +217,8 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   const pFast = oe.filter(280, 280, 0.8, 26)
   assert.ok(pFast.x > 215, 'fast movement should track with low lag')
 
-  // Spatial stabilizer crushes iPad Apple Pencil 45-degree capacitive-grid diagonal sine wobble (>70% reduction)
+  // Spatial stabilizer crushes slow iPad 45-degree diagonal wobble (>65% reduction)
+  // while preserving fast small handwriting loops ("e") at >85% radius without shrinking!
   const wobblyDiag = []
   for (let i = 0; i <= 80; i++) {
     const base = i * 2.5
@@ -229,6 +231,19 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
     return Math.sqrt(sum / pts.length)
   }
   assert.ok(rmsErr(stabilized) < rmsErr(wobblyDiag) * 0.35, 'spatial stabilizer should attenuate >65% of diagonal wobble')
+
+  const fastLoop = []
+  const oeFast = createStrokeFilter({ minCutoff: 5.5, beta: 0.22, dCutoff: 3.0 })
+  for (let i = 0; i <= 6; i++) {
+    const ang = (i / 6) * Math.PI * 2
+    const r = oeFast.filter(100 + Math.cos(ang) * 10, 100 + Math.sin(ang) * 10, 0.5, i * 16.7)
+    fastLoop.push([r.x, r.y, 0.5])
+  }
+  const stabLoop = stabilizePoints(fastLoop)
+  const cx = stabLoop.reduce((s, p) => s + p[0], 0) / stabLoop.length
+  const cy = stabLoop.reduce((s, p) => s + p[1], 0) / stabLoop.length
+  const avgR = stabLoop.reduce((s, p) => s + Math.hypot(p[0] - cx, p[1] - cy), 0) / stabLoop.length
+  assert.ok(avgR > 8.6, `fast 100ms e-loop radius should stay >86% of 10px, got ${avgR.toFixed(2)}`)
 
   // SVG export includes graphite grain filter when pencil strokes exist
   const pencilSvg = toSvg([{ id: 10, pen: 'pencil', color: '#111111', size: 3, opacity: 0.85, points: [[0, 0, 0.5], [30, 10, 0.5]] }], 200, 100)

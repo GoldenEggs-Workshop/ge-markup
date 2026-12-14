@@ -55,9 +55,11 @@ export function centerlinePath(points, opts = {}) {
       ? opts.simplifyEps
       : sharpCorners
         ? 2.2
-        : 0.72
+        : 0.45
   const stabilized =
-    points.length >= 3 ? stabilizePoints(points, { step: 3.2, passes: sharpCorners ? 4 : 8 }) : points
+    points.length >= 3
+      ? stabilizePoints(points, { step: 2.8, passes: sharpCorners ? 4 : 6, sharpCorners })
+      : points
   const pts = stabilized.length >= 4 ? simplifyPoints(stabilized, simplifyEps, 0) : stabilized
   if (pts.length < 2) return ''
   if (pts.length === 2) {
