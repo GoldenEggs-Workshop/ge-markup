@@ -4,6 +4,15 @@
   "description": "Lightweight, pure Vue 3 collaborative annotation & markup overlay (freehand strokes, text notes, DOM anchors, peer cursors, SVG export)",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/GoldenEggs-Workshop/ge-markup#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GoldenEggs-Workshop/ge-markup.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "main": "./index.js",
   "types": "./types/index.d.ts",
   "exports": {
