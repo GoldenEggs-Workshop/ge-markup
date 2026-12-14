@@ -28,8 +28,9 @@ function onExpandLeave() {
   collapsedHover.value = ''
 }
 
-function onExpandDown() {
+function onExpandDown(e) {
   collapsedHover.value = ''
+  e?.currentTarget?.blur?.()
 }
 
 watch(

@@ -123,6 +123,10 @@ let pointsBuf = []
 let activePointer = null
 let activePointerType = ''
 let lastActiveTs = 0
+let strokeStartTs = 0
+let penZeroFrames = 0
+let lastHandledMoveEv = null
+let windowMoveBound = false
 let lastPenTs = 0
 let straight = null
 let realPressure = false
@@ -187,12 +191,20 @@ function toBoard(clientX, clientY) {
 function ignoreEvent(e) {
   if (props.disabled) return true
   if (e.pointerType === 'pen') {
-    lastPenTs = Date.now()
+    // Only refresh palm-rejection cooldown on real stylus contact (not mid-air hover),
+    // so hovering or tapping tools with Apple Pencil never silently blocks a subsequent finger stroke.
+    if (e.type === 'pointerdown' || e.buttons > 0 || (typeof e.pressure === 'number' && e.pressure > 0)) {
+      lastPenTs = Date.now()
+    }
     if (!sawPen.value) sawPen.value = true
     return false
   }
-  // Time-windowed palm rejection: ignore stray finger/palm touches while Apple Pencil is active or recently hovering.
-  return e.pointerType === 'touch' && Date.now() - lastPenTs < 900
+  // Always reject accidental palm/finger touches while Apple Pencil is touching; short 450ms post-lift guard.
+  if (e.pointerType === 'touch') {
+    if (activePointer !== null && activePointerType === 'pen') return true
+    return Date.now() - lastPenTs < 450
+  }
+  return false
 }
 
 // Read stylus tilt (0..90 deg from vertical) & azimuth (radians) from BOTH Pointer Events Level 3
@@ -1010,6 +1022,10 @@ function onPointerDown(e) {
     }
   }
   e.preventDefault()
+  if (typeof document !== 'undefined') {
+    const ae = document.activeElement
+    if (ae && ae.tagName === 'BUTTON' && typeof ae.blur === 'function') ae.blur()
+  }
   if (typeof window !== 'undefined') {
     const sel = window.getSelection?.()
     if (sel && !sel.isCollapsed) sel.removeAllRanges()
@@ -1019,12 +1035,15 @@ function onPointerDown(e) {
   activePointer = e.pointerId
   activePointerType = e.pointerType || ''
   lastActiveTs = Date.now()
+  strokeStartTs = lastActiveTs
+  penZeroFrames = 0
   lastRawClientX = e.clientX
   lastRawClientY = e.clientY
   lastRawTs = e.timeStamp || performance.now()
   recentRawPts = [{ x: e.clientX, y: e.clientY }]
-  // Only capture pointer for desktop mouse; iOS/iPadOS WebKit sporadically fires lostpointercapture or
-  // stalls touch/pen pointermove on <svg> when setPointerCapture() is invoked during pointerdown.
+  // Bind window-level pointermove for the duration of the active gesture so Safari SVG hit-testing
+  // quirks or edge crossings can NEVER drop move frames or stall a stroke/erase.
+  bindWindowMove()
   if (e.pointerType === 'mouse') {
     try {
       svgEl.value?.setPointerCapture(e.pointerId)
@@ -1093,6 +1112,8 @@ function updateHighlighterCursorAngle(curX, curY) {
 }
 
 function onPointerMove(e) {
+  if (e === lastHandledMoveEv) return
+  lastHandledMoveEv = e
   if (ignoreEvent(e)) return
   const { x, y } = toBoard(e.clientX, e.clientY)
   if (e.pointerType !== 'touch') {
@@ -1118,7 +1139,8 @@ function onPointerMove(e) {
     // boundary) on the first stroke after hovering or tapping the toolbar. Auto-recover immediately when
     // the stylus/finger is genuinely pressed on glass!
     const penTouching = e.pointerType === 'pen' && (e.buttons > 0 || (typeof e.pressure === 'number' && e.pressure > 0))
-    const touchTouching = e.pointerType === 'touch' && e.buttons > 0
+    // Fingers cannot hover, and iOS Safari can report buttons === 0 on touch pointermove.
+    const touchTouching = e.pointerType === 'touch'
     if (activePointer === null && (penTouching || touchTouching)) {
       onPointerDown(e)
       return
@@ -1133,18 +1155,25 @@ function onPointerMove(e) {
       return
     }
   }
-  // If mouse or Apple Pencil returned to hover (buttons=0, pressure=0) after a missed pointerup, finish cleanly.
-  if (
-    (e.pointerType === 'mouse' && e.buttons === 0) ||
-    (e.pointerType === 'pen' && e.buttons === 0 && (!e.pressure || e.pressure <= 0))
-  ) {
+  // If desktop mouse released outside window, finish cleanly.
+  if (e.pointerType === 'mouse' && e.buttons === 0) {
     endGesture(e)
     return
   }
-  if (e.pointerType !== 'mouse') {
-    try {
-      e.preventDefault()
-    } catch {}
+  // For Apple Pencil, only auto-finish on hover after a grace window and 3 consecutive zero-contact frames
+  // (Safari sometimes delivers a single transient buttons=0/pressure=0 frame right after touchdown!).
+  if (e.pointerType === 'pen') {
+    if (e.buttons === 0 && (!e.pressure || e.pressure <= 0)) {
+      if (Date.now() - strokeStartTs > 140) {
+        penZeroFrames++
+        if (penZeroFrames >= 3) {
+          endGesture(e)
+          return
+        }
+      }
+    } else {
+      penZeroFrames = 0
+    }
   }
   lastActiveTs = Date.now()
 
@@ -1255,6 +1284,8 @@ function endGesture(e) {
   const wasTouch = activePointerType === 'touch'
   activePointer = null
   activePointerType = ''
+  penZeroFrames = 0
+  unbindWindowMove()
 
   if (erasingNow) {
     erasingNow = false
@@ -1333,10 +1364,30 @@ function onPointerLeave() {
   // touch/pen moves near toolbars or edges; window pointerup/pointercancel/blur handle completion reliably.
 }
 
-// Critical iPadOS Safari defense: non-passive touchstart/touchmove preventDefault stops native text-selection
-// highlight ("Select All"), magnifying loupe, and Scribble from hijacking Apple Pencil strokes!
-function onTouchGuard(e) {
-  if (!props.disabled) e.preventDefault()
+function onWindowPointerMove(e) {
+  if (activePointer === null) return
+  onPointerMove(e)
+}
+
+function bindWindowMove() {
+  if (windowMoveBound || typeof window === 'undefined') return
+  windowMoveBound = true
+  window.addEventListener('pointermove', onWindowPointerMove)
+}
+
+function unbindWindowMove() {
+  if (!windowMoveBound || typeof window === 'undefined') return
+  windowMoveBound = false
+  window.removeEventListener('pointermove', onWindowPointerMove)
+}
+
+// Block iOS Safari page scroll/selection ONLY during active touchmove — NEVER call preventDefault on
+// touchstart, because WebKit's touch-to-pointer gesture recognizer suppresses subsequent Apple Pencil
+// pointermove events when touchstart is cancelled!
+function onTouchMoveGuard(e) {
+  if (!props.disabled && (activePointer !== null || drawingNow || erasingNow)) {
+    e.preventDefault()
+  }
 }
 
 function onGlobalPointerEnd(e) {
@@ -1381,8 +1432,7 @@ onMounted(() => {
   redrawPencilCanvas()
   const el = svgEl.value
   if (el) {
-    el.addEventListener('touchstart', onTouchGuard, { passive: false })
-    el.addEventListener('touchmove', onTouchGuard, { passive: false })
+    el.addEventListener('touchmove', onTouchMoveGuard, { passive: false })
   }
   window.addEventListener('resize', invalidateMetric, { passive: true })
   window.addEventListener('scroll', invalidateMetric, { passive: true, capture: true })
@@ -1394,10 +1444,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearLiveDom()
   clearEraseVisuals()
+  unbindWindowMove()
   const el = svgEl.value
   if (el) {
-    el.removeEventListener('touchstart', onTouchGuard)
-    el.removeEventListener('touchmove', onTouchGuard)
+    el.removeEventListener('touchmove', onTouchMoveGuard)
   }
   window.removeEventListener('resize', invalidateMetric)
   window.removeEventListener('scroll', invalidateMetric, { capture: true })
@@ -1497,6 +1547,9 @@ const wrapStyle = computed(() => {
           <rect x="0" y="0" :width="board.w" :height="board.h" />
         </clipPath>
       </defs>
+
+      <!-- Concrete full-surface transparent hit-target so Safari SVG hit-testing never drops stylus contact -->
+      <rect x="0" y="0" :width="board.w" :height="board.h" fill="transparent" />
 
       <g>
         <g :clip-path="`url(#b-${uid})`">

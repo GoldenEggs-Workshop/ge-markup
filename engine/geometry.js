@@ -42,15 +42,18 @@ export function highlighterStampMetrics(size) {
   return { w, h, rx }
 }
 
-// Trim tiny (<7px) touchdown/lift-off micro-hooks on wide flat-cap highlighters so a 2px initial nudge
-// never curves a 26px-wide stroke into a round 13px arc at the start or end cap.
+// Straighten tiny touchdown/lift-off micro-hooks on wide flat-cap highlighters so a small landing
+// wobble or sideways dip never bends a 26px-wide stroke into a semicircular arc at the start or end cap.
+// Purely local to the first/last ~10px -> 0.000000px drift on the already-drawn stroke body!
 function trimChiselEndHooks(points) {
   if (points.length < 3) return points
   let out = points
-  // Trim start micro-hook (within first 7px)
+
+  // 1. Straighten touchdown micro-jitter within first 10px
+  const START_WIN = 10
   let startAnchor = -1
   for (let i = 1; i < out.length; i++) {
-    if (Math.hypot(out[i][0] - out[0][0], out[i][1] - out[0][1]) >= 7) {
+    if (Math.hypot(out[i][0] - out[0][0], out[i][1] - out[0][1]) >= START_WIN) {
       startAnchor = i
       break
     }
@@ -58,11 +61,39 @@ function trimChiselEndHooks(points) {
   if (startAnchor >= 2) {
     out = [out[0], ...out.slice(startAnchor)]
   }
-  // Trim end micro-hook (within last 6px)
+
+  // 2. If the remaining initial segment (<= 14px) is a sharp sideways/backward touchdown twitch (> 65 deg
+  //    off the true glide direction), drop the landing twitch point so the chisel starts with a flat butt cap.
+  if (out.length >= 3) {
+    const d01 = Math.hypot(out[1][0] - out[0][0], out[1][1] - out[0][1])
+    if (d01 <= 14) {
+      let refIdx = -1
+      for (let i = 2; i < out.length; i++) {
+        if (Math.hypot(out[i][0] - out[1][0], out[i][1] - out[1][1]) >= 10) {
+          refIdx = i
+          break
+        }
+      }
+      if (refIdx >= 2) {
+        const dx1 = out[1][0] - out[0][0]
+        const dy1 = out[1][1] - out[0][1]
+        const dx2 = out[refIdx][0] - out[1][0]
+        const dy2 = out[refIdx][1] - out[1][1]
+        const l1 = Math.hypot(dx1, dy1)
+        const l2 = Math.hypot(dx2, dy2)
+        if (l1 > 0.5 && l2 > 0.5 && (dx1 * dx2 + dy1 * dy2) / (l1 * l2) < 0.42) {
+          out = out.slice(1)
+        }
+      }
+    }
+  }
+
+  // 3. Straighten lift-off micro-hook within last 8px
+  const END_WIN = 8
   const last = out[out.length - 1]
   let endAnchor = -1
   for (let i = out.length - 2; i >= 0; i--) {
-    if (Math.hypot(last[0] - out[i][0], last[1] - out[i][1]) >= 6) {
+    if (Math.hypot(last[0] - out[i][0], last[1] - out[i][1]) >= END_WIN) {
       endAnchor = i
       break
     }

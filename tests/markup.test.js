@@ -261,6 +261,32 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   const prefixCmds = hiPartial.split(/(?=[MLQ])/).slice(0, -6).join('')
   assert.ok(hiFull.startsWith(prefixCmds), 'already-drawn highlighter prefix must stay 100% immutable as stroke extends')
 
+  // Highlighter touchdown sideways micro-hook (<10px) is straightened/dropped so flat butt cap never rounds,
+  // while an intentional >= 25px L-shape corner stays intact.
+  const hookedHi = centerlinePath(
+    [
+      [100, 100, 0.5],
+      [100, 106, 0.5],
+      [100, 110, 0.5],
+      [115, 110, 0.5],
+      [140, 110, 0.5],
+      [170, 110, 0.5],
+    ],
+    { sharpCorners: true },
+  )
+  assert.ok(hookedHi.startsWith('M100,110'), `sideways 10px touchdown twitch should drop to clean flat start, got: ${hookedHi}`)
+  const realLHi = centerlinePath(
+    [
+      [100, 100, 0.5],
+      [100, 112, 0.5],
+      [100, 126, 0.5],
+      [120, 126, 0.5],
+      [150, 126, 0.5],
+    ],
+    { sharpCorners: true },
+  )
+  assert.ok(realLHi.startsWith('M100,100'), `intentional 26px L-stroke start must be preserved, got: ${realLHi}`)
+
   // Fast 240Hz small "e" loop (100ms, R=10px) must keep >92% of original radius (zero shrinking!)
   const fastLoop = []
   const oeFast = createStrokeFilter({ minCutoff: 3.8, beta: 0.16, dCutoff: 3.0 })
@@ -383,9 +409,15 @@ test('package contains zero React imports and zero native browser pickers or dia
       if (/(?<![.\w])(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(src)) bad.push(`${d}/${file}:native-dialog`)
     }
   }
-  // Live DrawSurface must NOT use slow CPU SVG <feTurbulence> filters (uses GPU-cached procedural tile patterns instead).
+  // Live DrawSurface must NOT use slow CPU SVG <feTurbulence> filters or cancel touchstart (breaks Safari pointermove!).
   const surfaceSrc = fs.readFileSync(path.join(root, 'components', 'DrawSurface.vue'), 'utf8')
   assert.equal(/<feTurbulence\b/.test(surfaceSrc), false)
+  assert.equal(/addEventListener\(\s*['"]touchstart['"]/.test(surfaceSrc), false)
+  assert.ok(surfaceSrc.includes("window.addEventListener('pointermove'"))
+
+  // Toolbar must switch tools instantaneously on pointerdown (zero Safari focus/click stall on first stroke after switch).
+  const toolbarSrc = fs.readFileSync(path.join(root, 'components', 'MarkupToolbar.vue'), 'utf8')
+  assert.ok(toolbarSrc.includes('onInstantDown'))
 
   // Toolbar hover styles must be pointer-event driven ([data-hover]) rather than gated by @media (hover: hover),
   // use restrained barrel silk-screen shortcuts (.gm-pen-key), and never pop floating tooltip bubbles (.gm-tip).
@@ -394,6 +426,7 @@ test('package contains zero React imports and zero native browser pickers or dia
   assert.ok(css.includes("[data-hover='pen']"))
   assert.ok(css.includes('.gm-pen-key'))
   assert.ok(css.includes('touch-action: manipulation'))
+  assert.ok(css.includes('.gm-morph-bar,\n.gm-morph-bar * {\n  touch-action: none;'))
   assert.equal(css.includes('.gm-tip'), false)
 
   assert.deepEqual(bad, [])

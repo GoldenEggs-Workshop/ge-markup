@@ -102,6 +102,42 @@ function onToolClick(id) {
   emit('select', id)
 }
 
+// Instant zero-focus-steal activation for tool/color/size/opacity buttons:
+// Switching tools on pointerdown with preventDefault() + blur() stops iPadOS Safari from focusing the
+// <button>, running a synthetic click gesture recognizer, or dropping/cancelling the very first Apple Pencil
+// stroke immediately after switching tools (also eliminates two-hand finger-tap + Pencil-down race!).
+let lastInstantTs = 0
+
+function blurActiveControl(el = null) {
+  el?.blur?.()
+  if (typeof document !== 'undefined') {
+    const ae = document.activeElement
+    if (ae && ae !== document.body && typeof ae.blur === 'function') ae.blur()
+  }
+}
+
+function onInstantDown(e, fn) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  clearHover(e.currentTarget)
+  blurActiveControl(e.currentTarget)
+  lastInstantTs = Date.now()
+  fn()
+}
+
+function onInstantClick(e, fn) {
+  // Preserve keyboard accessibility (Enter / Space) while ignoring pointer clicks already handled on pointerdown.
+  if (Date.now() - lastInstantTs < 450) return
+  blurActiveControl(e.currentTarget)
+  fn()
+}
+
+function onActionClick(e, fn) {
+  blurActiveControl(e.currentTarget)
+  fn()
+}
+
 // Direct-DOM pointer-type-aware hover engine:
 // Works natively with iPadOS Apple Pencil Hover (where @media (hover: hover) is false) and desktop mouse,
 // triggers ZERO Vue re-renders at 120Hz, and ignores finger touch events so iOS never sticks hover states.
@@ -137,6 +173,9 @@ const hoverListeners = {
   },
   onPointerdown: (e) => {
     if (e.pointerType === 'touch') clearHover(e.currentTarget)
+  },
+  onPointerup: (e) => {
+    e.currentTarget?.blur?.()
   },
 }
 
@@ -182,7 +221,8 @@ onBeforeUnmount(() => {
               :disabled="!canUndo"
               aria-label="撤销"
               v-bind="hoverListeners"
-              @click="emit('undo')"
+              @pointerdown="(e) => canUndo && onInstantDown(e, () => emit('undo'))"
+              @click="(e) => onInstantClick(e, () => emit('undo'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M2.8 5.5h6.9a3.6 3.6 0 0 1 0 7.2H6.2" />
@@ -198,7 +238,8 @@ onBeforeUnmount(() => {
               :disabled="!canRedo"
               aria-label="重做"
               v-bind="hoverListeners"
-              @click="emit('redo')"
+              @pointerdown="(e) => canRedo && onInstantDown(e, () => emit('redo'))"
+              @click="(e) => onInstantClick(e, () => emit('redo'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M13.2 5.5H6.3a3.6 3.6 0 0 0 0 7.2h3.5" />
@@ -215,7 +256,7 @@ onBeforeUnmount(() => {
               :disabled="!hasStrokes"
               aria-label="清空"
               v-bind="hoverListeners"
-              @click="emit('clear')"
+              @click="(e) => onActionClick(e, () => emit('clear'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="gm-trash-icon" aria-hidden="true">
                 <path d="M4.9 7.5v3.9a2.3 2.3 0 0 0 2.3 2.3h1.6a2.3 2.3 0 0 0 2.3-2.3V7.5" />
@@ -239,7 +280,8 @@ onBeforeUnmount(() => {
             :aria-label="`${p.name} (${p.shortcut})`"
             :aria-pressed="!textMode && tool.active === p.id"
             v-bind="hoverListeners"
-            @click="onToolClick(p.id)"
+            @pointerdown="(e) => onInstantDown(e, () => onToolClick(p.id))"
+            @click="(e) => onInstantClick(e, () => onToolClick(p.id))"
           >
             <PenIcon
               :id="p.id"
@@ -256,7 +298,8 @@ onBeforeUnmount(() => {
             aria-label="整条擦除 (5)"
             :aria-pressed="isEraser"
             v-bind="hoverListeners"
-            @click="onToolClick('eraser')"
+            @pointerdown="(e) => onInstantDown(e, () => onToolClick('eraser'))"
+            @click="(e) => onInstantClick(e, () => onToolClick('eraser'))"
           >
             <PenIcon
               id="eraser"
@@ -276,7 +319,8 @@ onBeforeUnmount(() => {
               aria-label="文字标记"
               :aria-pressed="textMode"
               v-bind="hoverListeners"
-              @click="emit('toggle-text')"
+              @pointerdown="(e) => onInstantDown(e, () => emit('toggle-text'))"
+              @click="(e) => onInstantClick(e, () => emit('toggle-text'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3.5 4.2V3.2h9v1" />
@@ -293,7 +337,8 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               :aria-label="isEraser ? '擦除范围（5档）' : '笔刷粗细（5档）'"
               v-bind="hoverListeners"
-              @click="mode = 'brush'"
+              @pointerdown="(e) => onInstantDown(e, () => (mode = 'brush'))"
+              @click="(e) => onInstantClick(e, () => (mode = 'brush'))"
             >
               <span
                 class="gm-tb-brush-dot"
@@ -321,7 +366,8 @@ onBeforeUnmount(() => {
               :aria-label="q.name"
               :aria-pressed="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase()"
               v-bind="hoverListeners"
-              @click="pickSwatch(q.hex)"
+              @pointerdown="(e) => onInstantDown(e, () => pickSwatch(q.hex))"
+              @click="(e) => onInstantClick(e, () => pickSwatch(q.hex))"
             />
           </div>
 
@@ -332,7 +378,8 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               aria-label="快捷选色"
               v-bind="hoverListeners"
-              @click="mode = 'ink'"
+              @pointerdown="(e) => onInstantDown(e, () => (mode = 'ink'))"
+              @click="(e) => onInstantClick(e, () => (mode = 'ink'))"
             >
               <span class="gm-tb-color-trigger" :style="{ background: tool.color }" />
             </button>
@@ -347,7 +394,7 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               aria-label="收起工具栏"
               v-bind="hoverListeners"
-              @click="emit('collapse')"
+              @click="(e) => onActionClick(e, () => emit('collapse'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M6.6 2.9v3.7H2.9" />
@@ -367,7 +414,8 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               aria-label="返回工具栏"
               v-bind="hoverListeners"
-              @click="mode = 'tools'"
+              @pointerdown="(e) => onInstantDown(e, () => (mode = 'tools'))"
+              @click="(e) => onInstantClick(e, () => (mode = 'tools'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9.8 3.6 5.4 8l4.4 4.4" />
@@ -385,7 +433,8 @@ onBeforeUnmount(() => {
                 :aria-label="q.name"
                 :aria-pressed="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase()"
                 v-bind="hoverListeners"
-                @click="pickSwatch(q.hex)"
+                @pointerdown="(e) => onInstantDown(e, () => pickSwatch(q.hex))"
+                @click="(e) => onInstantClick(e, () => pickSwatch(q.hex))"
               />
             </div>
           </div>
@@ -399,7 +448,8 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               aria-label="返回工具栏"
               v-bind="hoverListeners"
-              @click="mode = 'tools'"
+              @pointerdown="(e) => onInstantDown(e, () => (mode = 'tools'))"
+              @click="(e) => onInstantClick(e, () => (mode = 'tools'))"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9.8 3.6 5.4 8l4.4 4.4" />
@@ -417,7 +467,8 @@ onBeforeUnmount(() => {
                 :aria-checked="activeSizeIdx === idx"
                 :aria-label="`${SIZE_LABELS[idx]} ${sz}`"
                 v-bind="hoverListeners"
-                @click="pickSizePreset(sz)"
+                @pointerdown="(e) => onInstantDown(e, () => pickSizePreset(sz))"
+                @click="(e) => onInstantClick(e, () => pickSizePreset(sz))"
               >
                 <span
                   class="gm-tb-size-dot"
@@ -443,7 +494,8 @@ onBeforeUnmount(() => {
                   :aria-checked="isOpacityActive(op)"
                   :aria-label="`不透明度 ${Math.round(op * 100)}%`"
                   v-bind="hoverListeners"
-                  @click="pickOpacityPreset(op)"
+                  @pointerdown="(e) => onInstantDown(e, () => pickOpacityPreset(op))"
+                  @click="(e) => onInstantClick(e, () => pickOpacityPreset(op))"
                 >
                   {{ Math.round(op * 100) }}%
                 </button>
