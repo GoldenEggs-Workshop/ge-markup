@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ERASER_SIZES, nearestPresetIndex, OPACITY_PRESETS, PEN_BY_ID, SIZE_LABELS } from '../engine/index.js'
 import MorphBar from './MorphBar.vue'
 import PenIcon from './PenIcon.vue'
@@ -28,6 +28,20 @@ const props = defineProps({
 const emit = defineEmits(['select', 'toggle-text', 'patch', 'undo', 'redo', 'clear', 'collapse', 'expand'])
 
 const mode = ref('tools') // 'tools' | 'brush' | ('ink' only in vertical narrow portrait)
+const dockEl = ref(null)
+
+// Cancel native iPadOS UIKit tap/double-tap/Scribble gesture recognizers on instant-action toolbar buttons
+// so quick Apple Pencil tool taps never arm Safari's post-tap dead zone before the next canvas stroke.
+function onDockTouchStart(e) {
+  const btn = e.target?.closest?.('[data-instant]')
+  if (btn && !btn.disabled) {
+    e.preventDefault()
+  }
+}
+
+onMounted(() => {
+  dockEl.value?.addEventListener('touchstart', onDockTouchStart, { passive: false })
+})
 
 watch(
   () => props.collapsed,
@@ -180,12 +194,14 @@ const hoverListeners = {
 }
 
 onBeforeUnmount(() => {
+  dockEl.value?.removeEventListener('touchstart', onDockTouchStart)
   clearHover()
 })
 </script>
 
 <template>
   <div
+    ref="dockEl"
     class="gm-dock"
     :data-theme="theme"
     :data-placement="placement"
@@ -218,6 +234,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round"
+              data-instant=""
               :disabled="!canUndo"
               aria-label="撤销"
               v-bind="hoverListeners"
@@ -235,6 +252,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round"
+              data-instant=""
               :disabled="!canRedo"
               aria-label="重做"
               v-bind="hoverListeners"
@@ -276,6 +294,7 @@ onBeforeUnmount(() => {
             :key="p.id"
             type="button"
             class="gm-tb-tool"
+            data-instant=""
             :data-active="!textMode && tool.active === p.id ? '' : undefined"
             :aria-label="`${p.name} (${p.shortcut})`"
             :aria-pressed="!textMode && tool.active === p.id"
@@ -294,6 +313,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="gm-tb-tool"
+            data-instant=""
             :data-active="isEraser ? '' : undefined"
             aria-label="整条擦除 (5)"
             :aria-pressed="isEraser"
@@ -315,6 +335,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round gm-tb-text-btn"
+              data-instant=""
               :data-active="textMode ? '' : undefined"
               aria-label="文字标记"
               :aria-pressed="textMode"
@@ -335,6 +356,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round"
+              data-instant=""
               :aria-label="isEraser ? '擦除范围（5档）' : '笔刷粗细（5档）'"
               v-bind="hoverListeners"
               @pointerdown="(e) => onInstantDown(e, () => (mode = 'brush'))"
@@ -361,6 +383,7 @@ onBeforeUnmount(() => {
               :key="q.hex"
               type="button"
               class="gm-tb-qcolor"
+              data-instant=""
               :data-active="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase() ? '' : undefined"
               :style="{ background: q.hex }"
               :aria-label="q.name"
@@ -376,6 +399,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round"
+              data-instant=""
               aria-label="快捷选色"
               v-bind="hoverListeners"
               @pointerdown="(e) => onInstantDown(e, () => (mode = 'ink'))"
@@ -412,6 +436,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round"
+              data-instant=""
               aria-label="返回工具栏"
               v-bind="hoverListeners"
               @pointerdown="(e) => onInstantDown(e, () => (mode = 'tools'))"
@@ -428,6 +453,7 @@ onBeforeUnmount(() => {
                 :key="q.hex"
                 type="button"
                 class="gm-tb-qcolor"
+                data-instant=""
                 :data-active="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase() ? '' : undefined"
                 :style="{ background: q.hex }"
                 :aria-label="q.name"
@@ -446,6 +472,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="gm-tb-round"
+              data-instant=""
               aria-label="返回工具栏"
               v-bind="hoverListeners"
               @pointerdown="(e) => onInstantDown(e, () => (mode = 'tools'))"
@@ -463,6 +490,7 @@ onBeforeUnmount(() => {
                 type="button"
                 role="radio"
                 class="gm-tb-size-btn"
+                data-instant=""
                 :data-active="activeSizeIdx === idx ? '' : undefined"
                 :aria-checked="activeSizeIdx === idx"
                 :aria-label="`${SIZE_LABELS[idx]} ${sz}`"
@@ -490,6 +518,7 @@ onBeforeUnmount(() => {
                   type="button"
                   role="radio"
                   class="gm-tb-alpha-btn"
+                  data-instant=""
                   :data-active="isOpacityActive(op) ? '' : undefined"
                   :aria-checked="isOpacityActive(op)"
                   :aria-label="`不透明度 ${Math.round(op * 100)}%`"

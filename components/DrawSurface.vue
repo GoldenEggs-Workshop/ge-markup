@@ -45,6 +45,7 @@ const TILT_FULL_DEG = 72
 const PENCIL_HOVER_BOX = 104
 
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
+const surfaceEl = ref(null)
 const pencilCanvasEl = ref(null)
 const livePencilCanvasEl = ref(null)
 const pencilHoverCanvasEl = ref(null)
@@ -162,7 +163,7 @@ let renderedTheme = ''
 const strokeFilter = createStrokeFilter({ minCutoff: 3.8, beta: 0.16, dCutoff: 3.0 })
 
 function refreshMetric() {
-  const el = svgEl.value
+  const el = surfaceEl.value || svgEl.value
   if (!el || !props.board?.w || !props.board?.h) {
     cachedMetric = null
     return null
@@ -788,8 +789,11 @@ function renderLiveDom() {
     return
   }
 
-  const opacity = String(props.tool.opacity ?? preset.defaultOpacity)
-  const blend = preset.blend === 'multiply' ? 'multiply' : ''
+  const rawOpacity = props.tool.opacity ?? preset.defaultOpacity
+  const isMultiply = preset.blend === 'multiply'
+  const darkBlend = isMultiply && cursorOnDark.value
+  const opacity = String(darkBlend ? Math.round(rawOpacity * 0.65 * 100) / 100 : rawOpacity)
+  const blend = isMultiply ? (darkBlend ? 'screen' : 'multiply') : ''
   const pathNode = livePathEl.value
   const dotNode = liveDotEl.value
   const hiDotNode = liveHiDotEl.value
@@ -1046,7 +1050,7 @@ function onPointerDown(e) {
   bindWindowMove()
   if (e.pointerType === 'mouse') {
     try {
-      svgEl.value?.setPointerCapture(e.pointerId)
+      ;(surfaceEl.value || svgEl.value)?.setPointerCapture(e.pointerId)
     } catch {}
   }
   const { x, y } = toBoard(e.clientX, e.clientY)
@@ -1381,13 +1385,11 @@ function unbindWindowMove() {
   window.removeEventListener('pointermove', onWindowPointerMove)
 }
 
-// Block iOS Safari page scroll/selection ONLY during active touchmove — NEVER call preventDefault on
-// touchstart, because WebKit's touch-to-pointer gesture recognizer suppresses subsequent Apple Pencil
-// pointermove events when touchstart is cancelled!
-function onTouchMoveGuard(e) {
-  if (!props.disabled && (activePointer !== null || drawingNow || erasingNow)) {
-    e.preventDefault()
-  }
+// Cancel iPadOS UIKit's native single-tap/double-tap/Scribble gesture recognizer on the drawing surface
+// (matching MarkupToolbar's touchstart guard) so neither short canvas taps nor tool switches can arm
+// Safari's ~300ms post-tap dead zone that swallows the next Apple Pencil stroke!
+function onSurfaceTouchStart(e) {
+  if (!props.disabled) e.preventDefault()
 }
 
 function onGlobalPointerEnd(e) {
@@ -1430,10 +1432,7 @@ watch(
 
 onMounted(() => {
   redrawPencilCanvas()
-  const el = svgEl.value
-  if (el) {
-    el.addEventListener('touchmove', onTouchMoveGuard, { passive: false })
-  }
+  surfaceEl.value?.addEventListener('touchstart', onSurfaceTouchStart, { passive: false })
   window.addEventListener('resize', invalidateMetric, { passive: true })
   window.addEventListener('scroll', invalidateMetric, { passive: true, capture: true })
   window.addEventListener('pointerup', onGlobalPointerEnd, { passive: true })
@@ -1445,10 +1444,7 @@ onBeforeUnmount(() => {
   clearLiveDom()
   clearEraseVisuals()
   unbindWindowMove()
-  const el = svgEl.value
-  if (el) {
-    el.removeEventListener('touchmove', onTouchMoveGuard)
-  }
+  surfaceEl.value?.removeEventListener('touchstart', onSurfaceTouchStart)
   window.removeEventListener('resize', invalidateMetric)
   window.removeEventListener('scroll', invalidateMetric, { capture: true })
   window.removeEventListener('pointerup', onGlobalPointerEnd)
@@ -1459,6 +1455,7 @@ onBeforeUnmount(() => {
 // Vector SVG layers handle pen, fineliner, and highlighter (pencil renders on the dedicated Canvas 2D layer).
 const renderedLayers = computed(() => {
   const all = Array.isArray(props.strokes) ? props.strokes : []
+  const onDark = cursorOnDark.value
   return eraseLayers(all)
     .map((layer) => ({
       erasers: layer.erasers.map((i) => ({
@@ -1479,6 +1476,9 @@ const renderedLayers = computed(() => {
             const { w, h, rx } = highlighterStampMetrics(size)
             hiRect = { x: pt0[0] - w / 2, y: pt0[1] - h / 2, w, h, rx }
           }
+          const baseOpacity = st.opacity ?? preset.defaultOpacity ?? 1
+          const isMultiply = preset.blend === 'multiply'
+          const blendMode = isMultiply ? (onDark ? 'screen' : 'multiply') : ''
           return {
             id: st.id ?? i,
             d: cachedStrokePath(st),
@@ -1488,8 +1488,8 @@ const renderedLayers = computed(() => {
             linejoin: preset.linejoin || 'round',
             miterlimit: preset.miterlimit || undefined,
             color: st.color || '#111111',
-            opacity: st.opacity ?? preset.defaultOpacity ?? 1,
-            blend: preset.blend === 'multiply',
+            opacity: isMultiply && onDark ? Math.round(baseOpacity * 0.65 * 100) / 100 : baseOpacity,
+            blendMode,
             hiRect,
             dot: !isHighlighter && pt0 ? { x: pt0[0], y: pt0[1], r: dotRadius(size) } : null,
           }
@@ -1499,25 +1499,47 @@ const renderedLayers = computed(() => {
 })
 
 const wrapStyle = computed(() => {
-  if (!props.background || props.background === 'transparent') return undefined
+  const base = {
+    pointerEvents: props.disabled ? 'none' : undefined,
+    touchAction: props.disabled ? 'auto' : 'none',
+    userSelect: props.disabled ? 'auto' : 'none',
+    WebkitUserSelect: props.disabled ? 'auto' : 'none',
+    WebkitTouchCallout: props.disabled ? 'default' : 'none',
+    cursor: props.disabled ? 'default' : props.showBrushCursor ? 'none' : 'crosshair',
+  }
+  if (!props.background || props.background === 'transparent') return base
   if (props.background === 'checker') {
     return {
+      ...base,
       background: 'repeating-conic-gradient(#ececec 0% 25%, #fff 0% 50%) 0 0 / 16px 16px',
     }
   }
-  return { background: props.background }
+  return { ...base, background: props.background }
 })
 </script>
 
 <template>
-  <div class="gm-surface-wrap" :style="wrapStyle">
+  <!-- Plain HTML <div> captures all pointer events cleanly (zero SVG hit-test target shifting & zero non-passive touch listeners!) -->
+  <div
+    ref="surfaceEl"
+    class="gm-surface-wrap"
+    :style="wrapStyle"
+    @pointerenter="onPointerEnter"
+    @pointerdown="onPointerDown"
+    @pointermove="onPointerMove"
+    @pointerup="endGesture"
+    @pointercancel="endGesture"
+    @pointerleave="onPointerLeave"
+    @selectstart.prevent
+    @contextmenu.prevent
+  >
     <!-- Dedicated 120fps High-DPI Canvas 2D layers for continuous zero-banding graphite pencil strokes -->
     <canvas ref="pencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
     <canvas ref="livePencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
     <!-- Textured graphite hover preview dot for Apple Pencil & mouse (no wireframe ring, no cast shadow) -->
     <canvas ref="pencilHoverCanvasEl" class="gm-pencil-hover" aria-hidden="true" />
 
-    <!-- Crisp Vector SVG layer for pen, fineliner, highlighter, and direct-DOM hover cursor -->
+    <!-- Crisp Vector SVG layer for pen, fineliner, highlighter, and direct-DOM hover cursor (purely visual, pointer-events: none) -->
     <svg
       ref="svgEl"
       width="100%"
@@ -1525,31 +1547,13 @@ const wrapStyle = computed(() => {
       :viewBox="`0 0 ${board.w} ${board.h}`"
       shape-rendering="geometricPrecision"
       class="gm-surface"
-      :style="{
-        pointerEvents: disabled ? 'none' : undefined,
-        touchAction: disabled ? 'auto' : 'none',
-        userSelect: disabled ? 'auto' : 'none',
-        WebkitUserSelect: disabled ? 'auto' : 'none',
-        WebkitTouchCallout: disabled ? 'default' : 'none',
-        cursor: disabled ? 'default' : showBrushCursor ? 'none' : 'crosshair',
-      }"
-      @pointerenter="onPointerEnter"
-      @pointerdown="onPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="endGesture"
-      @pointercancel="endGesture"
-      @pointerleave="onPointerLeave"
-      @selectstart.prevent
-      @contextmenu.prevent
+      style="pointer-events: none"
     >
       <defs>
         <clipPath :id="`b-${uid}`">
           <rect x="0" y="0" :width="board.w" :height="board.h" />
         </clipPath>
       </defs>
-
-      <!-- Concrete full-surface transparent hit-target so Safari SVG hit-testing never drops stylus contact -->
-      <rect x="0" y="0" :width="board.w" :height="board.h" fill="transparent" />
 
       <g>
         <g :clip-path="`url(#b-${uid})`">
@@ -1590,7 +1594,7 @@ const wrapStyle = computed(() => {
                   :stroke-linecap="s.linecap"
                   :stroke-linejoin="s.linejoin"
                   :stroke-miterlimit="s.miterlimit"
-                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                  :style="s.blendMode ? { mixBlendMode: s.blendMode } : undefined"
                 />
                 <path
                   v-else-if="s.d"
@@ -1598,7 +1602,7 @@ const wrapStyle = computed(() => {
                   :d="s.d"
                   :fill="s.color"
                   :fill-opacity="s.opacity"
-                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                  :style="s.blendMode ? { mixBlendMode: s.blendMode } : undefined"
                 />
                 <rect
                   v-else-if="s.hiRect"
@@ -1610,7 +1614,7 @@ const wrapStyle = computed(() => {
                   :rx="s.hiRect.rx"
                   :fill="s.color"
                   :fill-opacity="s.opacity"
-                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                  :style="s.blendMode ? { mixBlendMode: s.blendMode } : undefined"
                 />
                 <circle
                   v-else-if="s.dot"
@@ -1620,7 +1624,7 @@ const wrapStyle = computed(() => {
                   :r="s.dot.r"
                   :fill="s.color"
                   :fill-opacity="s.opacity"
-                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                  :style="s.blendMode ? { mixBlendMode: s.blendMode } : undefined"
                 />
               </template>
             </g>

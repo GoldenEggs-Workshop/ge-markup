@@ -195,6 +195,10 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+:where(.gm-dock) :where(button) svg {
+  pointer-events: none;
+}
+
 :where(.gm-dock) :where(button:disabled) {
   cursor: not-allowed;
 }

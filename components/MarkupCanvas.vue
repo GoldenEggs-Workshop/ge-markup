@@ -388,6 +388,7 @@ const allTextNotes = computed(() => {
 
 const liveSvgPaths = computed(() => {
   void props.layoutKey
+  const onDark = props.theme === 'dark'
   const out = []
   for (const item of props.liveStrokes || []) {
     const raw = item?.stroke
@@ -406,6 +407,8 @@ const liveSvgPaths = computed(() => {
       const { w, h, rx } = highlighterStampMetrics(size)
       hiRect = { x: pt0[0] - w / 2, y: pt0[1] - h / 2, w, h, rx }
     }
+    const isMultiply = preset.blend === 'multiply'
+    const baseOpacity = preset.texture === 'graphite' ? pencilEffectiveOpacity(s) : (s.opacity ?? preset.defaultOpacity ?? 1)
     out.push({
       key: item.key || item.id,
       d,
@@ -414,12 +417,12 @@ const liveSvgPaths = computed(() => {
       linecap: preset.linecap || 'round',
       linejoin: preset.linejoin || 'round',
       miterlimit: preset.miterlimit || undefined,
-      blend: preset.blend === 'multiply',
+      blendMode: isMultiply ? (onDark ? 'screen' : 'multiply') : '',
       hiRect,
       point: pt0,
       r: dotRadius(size),
       color: adaptColorForTheme(s.color || item.color || LIGHT_INK, props.theme, props.adaptiveInk),
-      opacity: preset.texture === 'graphite' ? pencilEffectiveOpacity(s) : (s.opacity ?? preset.defaultOpacity ?? 1),
+      opacity: isMultiply && onDark ? Math.round(baseOpacity * 0.65 * 100) / 100 : baseOpacity,
     })
   }
   return out
@@ -599,7 +602,7 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
           :stroke-linecap="p.linecap"
           :stroke-linejoin="p.linejoin"
           :stroke-miterlimit="p.miterlimit"
-          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+          :style="p.blendMode ? { mixBlendMode: p.blendMode } : undefined"
           class="gm-live-path"
         />
         <path
@@ -607,7 +610,7 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
           :d="p.d"
           :fill="p.color"
           :fill-opacity="p.opacity"
-          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+          :style="p.blendMode ? { mixBlendMode: p.blendMode } : undefined"
           class="gm-live-path"
         />
         <rect
@@ -619,7 +622,7 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
           :rx="p.hiRect.rx"
           :fill="p.color"
           :fill-opacity="p.opacity"
-          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+          :style="p.blendMode ? { mixBlendMode: p.blendMode } : undefined"
         />
         <circle
           v-else
@@ -628,7 +631,7 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
           :r="p.r"
           :fill="p.color"
           :fill-opacity="p.opacity"
-          :style="p.blend ? { mixBlendMode: 'multiply' } : undefined"
+          :style="p.blendMode ? { mixBlendMode: p.blendMode } : undefined"
         />
       </template>
     </svg>

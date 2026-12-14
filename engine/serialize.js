@@ -10,6 +10,7 @@ import {
   strokePath,
 } from './geometry.js'
 import { PEN_BY_ID } from './pens.js'
+import { isPaleHex } from '../utils/colors.js'
 import { renderPencilRunToPngDataUrl } from '../utils/pencilCanvas.js'
 
 function graphiteFilterDefs() {
@@ -36,15 +37,17 @@ function esc(value) {
     .replace(/"/g, '&quot;')
 }
 
-function strokeMarkup(stroke) {
+function strokeMarkup(stroke, onDark = false) {
   const preset = PEN_BY_ID[stroke.pen] || PEN_BY_ID.pen
-  const style = preset.blend === 'multiply' ? ' style="mix-blend-mode:multiply"' : ''
+  const isMultiply = preset.blend === 'multiply'
+  const style = isMultiply ? ` style="mix-blend-mode:${onDark ? 'screen' : 'multiply'}"` : ''
   const size = stroke.size || preset.defaultSize || 4
   const color = esc(stroke.color || '#111111')
 
   // Uniform-width pens (fineliner & highlighter) export as clean C1-smooth Quadratic Bezier centerlines.
   if (preset.renderKind === 'stroke') {
-    const opacity = stroke.opacity ?? preset.defaultOpacity ?? 1
+    const baseOpacity = stroke.opacity ?? preset.defaultOpacity ?? 1
+    const opacity = isMultiply && onDark ? Math.round(baseOpacity * 0.65 * 100) / 100 : baseOpacity
     const isHighlighter = preset.id === 'highlighter'
     const d = centerlinePath(stroke.points, { sharpCorners: isHighlighter })
     if (d) {
@@ -133,6 +136,7 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
 
   const list = Array.isArray(strokes) ? strokes : []
   const layers = eraseLayers(list)
+  const onDark = Boolean(background && background !== 'transparent' && !isPaleHex(background))
   let usedVectorPencilFilter = false
 
   const renderInkIndices = (indices) => {
@@ -154,14 +158,14 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
         } else {
           usedVectorPencilFilter = true
           for (const pStroke of run) {
-            const m = strokeMarkup(pStroke)
+            const m = strokeMarkup(pStroke, onDark)
             if (m) parts.push(m)
           }
         }
         continue
       }
       if (st?.pen === 'pencil') usedVectorPencilFilter = true
-      const m = strokeMarkup(st)
+      const m = strokeMarkup(st, onDark)
       if (m) parts.push(m)
       idx++
     }

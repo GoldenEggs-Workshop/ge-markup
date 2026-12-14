@@ -345,6 +345,14 @@ test('eraseLayers partitions ink runs and attaches subsequent erasers only', () 
   )
   assert.ok(svg2.includes('viewBox="0 0 400 300"'))
   assert.ok(svg2.includes('你好&lt;世界&gt;'))
+
+  // Dark canvas highlighter switches to luminous screen blend instead of invisible multiply
+  const darkHiSvg = toSvg(
+    [{ id: 3, pen: 'highlighter', size: 24, color: '#fff01f', opacity: 0.72, points: [[30, 30, 0.5], [90, 30, 0.5]] }],
+    { w: 200, h: 100 },
+    { background: '#151519' },
+  )
+  assert.ok(darkHiSvg.includes('mix-blend-mode:screen'))
 })
 
 test('theme adaptive ink inverts neutral colors only when adaptive is true', () => {
@@ -409,15 +417,18 @@ test('package contains zero React imports and zero native browser pickers or dia
       if (/(?<![.\w])(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(src)) bad.push(`${d}/${file}:native-dialog`)
     }
   }
-  // Live DrawSurface must NOT use slow CPU SVG <feTurbulence> filters or cancel touchstart (breaks Safari pointermove!).
+  // Live DrawSurface must NOT use slow CPU SVG <feTurbulence> filters, captures pointer events on a plain HTML div,
+  // and cancels touchstart (matching MarkupToolbar) so quick taps never arm iPadOS Safari's post-tap dead zone.
   const surfaceSrc = fs.readFileSync(path.join(root, 'components', 'DrawSurface.vue'), 'utf8')
   assert.equal(/<feTurbulence\b/.test(surfaceSrc), false)
-  assert.equal(/addEventListener\(\s*['"]touchstart['"]/.test(surfaceSrc), false)
+  assert.ok(surfaceSrc.includes('ref="surfaceEl"'))
+  assert.ok(surfaceSrc.includes("addEventListener('touchstart', onSurfaceTouchStart, { passive: false })"))
   assert.ok(surfaceSrc.includes("window.addEventListener('pointermove'"))
 
-  // Toolbar must switch tools instantaneously on pointerdown (zero Safari focus/click stall on first stroke after switch).
+  // Toolbar must switch tools instantaneously on pointerdown and cancel touchstart on instant controls.
   const toolbarSrc = fs.readFileSync(path.join(root, 'components', 'MarkupToolbar.vue'), 'utf8')
   assert.ok(toolbarSrc.includes('onInstantDown'))
+  assert.ok(toolbarSrc.includes("addEventListener('touchstart', onDockTouchStart, { passive: false })"))
 
   // Toolbar hover styles must be pointer-event driven ([data-hover]) rather than gated by @media (hover: hover),
   // use restrained barrel silk-screen shortcuts (.gm-pen-key), and never pop floating tooltip bubbles (.gm-tip).
