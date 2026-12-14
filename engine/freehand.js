@@ -147,7 +147,8 @@ export function stabilizePoints(points, { step = 3.2, passes = 8 } = {}) {
       let w = 0.62
       if (l1 > 5 && l2 > 5) {
         const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
-        if (dot < 0.25) w = 0.08
+        if (dot < 0.25) w = 0.02
+        else if (dot < 0.48) w = 0.08
       }
       const keep = 1 - w
       const half = w * 0.5

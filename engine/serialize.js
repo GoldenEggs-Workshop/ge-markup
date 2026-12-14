@@ -3,6 +3,7 @@ import {
   centerlinePath,
   dotRadius,
   eraseLayers,
+  highlighterStampMetrics,
   pencilEffectiveOpacity,
   polylinePath,
   strokeAvgTilt,
@@ -43,12 +44,21 @@ function strokeMarkup(stroke) {
   // Uniform-width pens (fineliner & highlighter) export as clean C1-smooth Quadratic Bezier centerlines.
   if (preset.renderKind === 'stroke') {
     const opacity = stroke.opacity ?? preset.defaultOpacity ?? 1
-    const d = centerlinePath(stroke.points, preset.id === 'highlighter' ? 0.58 : 0.55)
+    const isHighlighter = preset.id === 'highlighter'
+    const d = centerlinePath(stroke.points, { sharpCorners: isHighlighter })
     if (d) {
-      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${size}" stroke-opacity="${opacity}" stroke-linecap="${preset.linecap || 'round'}" stroke-linejoin="round"${style}/>`
+      const join = preset.linejoin || 'round'
+      const miter = preset.miterlimit ? ` stroke-miterlimit="${preset.miterlimit}"` : ''
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${size}" stroke-opacity="${opacity}" stroke-linecap="${preset.linecap || 'round'}" stroke-linejoin="${join}"${miter}${style}/>`
     }
     if (stroke.points?.length) {
       const [x, y] = stroke.points[0]
+      if (isHighlighter) {
+        const { w, h, rx } = highlighterStampMetrics(size)
+        const x0 = Math.round((x - w / 2) * 10) / 10
+        const y0 = Math.round((y - h / 2) * 10) / 10
+        return `<rect x="${x0}" y="${y0}" width="${w}" height="${h}" rx="${rx}" fill="${color}" fill-opacity="${opacity}"${style}/>`
+      }
       return `<circle cx="${x}" cy="${y}" r="${dotRadius(size)}" fill="${color}" fill-opacity="${opacity}"${style}/>`
     }
     return ''

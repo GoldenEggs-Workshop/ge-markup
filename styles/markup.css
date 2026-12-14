@@ -32,6 +32,20 @@
   pointer-events: none;
 }
 
+.gm-pencil-hover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 104px;
+  height: 104px;
+  z-index: 2;
+  display: block;
+  pointer-events: none;
+  will-change: transform, opacity;
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+
 .gm-surface {
   position: relative;
   z-index: 1;

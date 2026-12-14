@@ -16,6 +16,7 @@ export {
   dotRadius,
   eraseLayers,
   getSvgPathFromStroke,
+  highlighterStampMetrics,
   nextId,
   pencilEffectiveOpacity,
   pointHitsEntry,

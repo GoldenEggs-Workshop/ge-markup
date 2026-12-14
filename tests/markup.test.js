@@ -8,6 +8,7 @@ import {
   dotRadius,
   eraseLayers,
   ERASER_SIZES,
+  highlighterStampMetrics,
   nearestPresetIndex,
   OPACITY_PRESETS,
   PEN_BY_ID,
@@ -181,6 +182,25 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
     100,
   )
   assert.ok(hiSvg.includes('fill="none"') && hiSvg.includes('stroke-linecap="butt"'))
+  assert.ok(hiSvg.includes('stroke-linejoin="miter"') && hiSvg.includes('stroke-miterlimit="2.2"'))
+
+  // Highlighter single tap exports vertical rounded-rect chisel stamp matching cursor dimensions (NOT a circle)
+  const hiTap = toSvg(
+    [{ id: 13, pen: 'highlighter', color: '#fff01f', size: 26, opacity: 0.72, points: [[100, 60, 0.5]] }],
+    200,
+    120,
+  )
+  const hiMetrics = highlighterStampMetrics(26)
+  assert.ok(hiTap.includes(`<rect `) && hiTap.includes(`width="${hiMetrics.w}"`) && hiTap.includes(`height="${hiMetrics.h}"`))
+  assert.equal(hiTap.includes('<circle'), false)
+
+  // Highlighter hard 90-degree L-corner keeps crisp vertex join (no Q rounding at the corner)
+  const hiCornerPts = []
+  for (let i = 0; i <= 15; i++) hiCornerPts.push([10 + i * 6, 20, 0.5])
+  for (let i = 1; i <= 15; i++) hiCornerPts.push([100, 20 + i * 6, 0.5])
+  const hiCornerD = centerlinePath(hiCornerPts, { sharpCorners: true })
+  assert.ok(hiCornerD.includes('L100,20') || /L99\.\d+,20|L100,20\.\d+/.test(hiCornerD), `expected sharp corner vertex in ${hiCornerD}`)
+  assert.equal(hiCornerD.includes('Q100,20'), false, 'hard 90-deg highlighter corner must not round with Q')
 
   // Isotropic 2D One-Euro filter keeps exact X/Y symmetry on diagonal lines and tracks fast sweeps with low lag
   const oe = createStrokeFilter()

@@ -4,6 +4,7 @@ import {
   centerlinePath,
   dotRadius,
   eraseLayers,
+  highlighterStampMetrics,
   nextId,
   PEN_BY_ID,
   polylinePath,
@@ -16,8 +17,11 @@ import { isPaleHex } from '../utils/colors.js'
 import { createStrokeFilter } from '../utils/oneEuro.js'
 import {
   compositeGrainRect,
+  drawPencilHoverPreview,
   drawPencilStrokeBuffered,
+  midpointPoint,
   safeCanvasDpr,
+  stampRawQuad,
   stampRawSegment,
 } from '../utils/pencilCanvas.js'
 
@@ -38,13 +42,23 @@ const emit = defineEmits(['commit', 'erase', 'live', 'cursor', 'stylus', 'intera
 
 const TILT_START_DEG = 50
 const TILT_FULL_DEG = 72
+const PENCIL_HOVER_BOX = 104
+
+// Safari 18.2+ on iPadOS/iOS exposes getCoalescedEvents() with out-of-order/reversed sub-event
+// coordinates on high-frequency Apple Pencil streams (causing 3x overdraw beads & diagonal zigzags).
+const isAppleTouchWebKit =
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1))
 
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
 const pencilCanvasEl = ref(null)
 const livePencilCanvasEl = ref(null)
+const pencilHoverCanvasEl = ref(null)
 const svgEl = ref(null)
 const livePathEl = ref(null)
 const liveDotEl = ref(null)
+const liveHiDotEl = ref(null)
 const cursorGroupEl = ref(null)
 const cursorTransformEl = ref(null)
 const cursorOuterEl = ref(null)
@@ -68,7 +82,7 @@ function cachedStrokePath(st) {
   const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
   const d =
     preset.renderKind === 'stroke'
-      ? centerlinePath(pts, preset.id === 'highlighter' ? 0.58 : 0.55)
+      ? centerlinePath(pts, { sharpCorners: preset.id === 'highlighter' })
       : strokePath(st.pen, st.size || 4, pts, true, st.shape)
   pathCache.set(pts, { pen: st.pen, size: st.size, d })
   return d
@@ -123,7 +137,13 @@ let liveRaf = 0
 let liveDirty = false
 let pencilCarry = 0
 let pencilStampedCount = 0
+let pencilLastMid = null
 let pencilFullRedrawLive = false
+let lastRawClientX = 0
+let lastRawClientY = 0
+let lastRawTs = 0
+let hiCursorDeg = 0
+let hiHasMoved = false
 let lastLiveTs = 0
 let lastCursorTs = 0
 let lastStylusTs = 0
@@ -132,6 +152,7 @@ let lastHoverY = -9999
 let lastHoverTilt = 0
 let lastHoverAzimuth = null
 let cursorVisible = false
+let pencilHoverVisible = false
 let cachedMetric = null
 let canvasDpr = 1
 let canvasW = 0
@@ -181,32 +202,89 @@ function ignoreEvent(e) {
 }
 
 // Read stylus tilt (0..90 deg from vertical) & azimuth (radians) from BOTH Pointer Events Level 3
-// (altitudeAngle / azimuthAngle — native Apple Pencil on iPadOS Safari) and Level 2 (tiltX / tiltY).
+// (altitudeAngle / azimuthAngle — native Apple Pencil on iPadOS Safari, including hover!) and Level 2 (tiltX / tiltY).
 function readTiltFromEvent(e) {
   if (!e) return { tiltDeg: 0, azimuth: null }
   let altTiltDeg = 0
+  let hasAlt = false
   if (typeof e.altitudeAngle === 'number' && Number.isFinite(e.altitudeAngle)) {
     const fromVert = (Math.PI / 2 - e.altitudeAngle) * (180 / Math.PI)
-    if (fromVert > 0.5 && fromVert <= 90) altTiltDeg = fromVert
+    if (fromVert > 0.5 && fromVert <= 90) {
+      altTiltDeg = fromVert
+      hasAlt = true
+    }
   }
   const tx = typeof e.tiltX === 'number' && Number.isFinite(e.tiltX) ? e.tiltX : 0
   const ty = typeof e.tiltY === 'number' && Number.isFinite(e.tiltY) ? e.tiltY : 0
-  const xyTiltDeg = Math.min(90, Math.hypot(tx, ty))
-  const tiltDeg = Math.max(altTiltDeg, xyTiltDeg)
+  let xyTiltDeg = 0
+  if (Math.abs(tx) > 0.5 || Math.abs(ty) > 0.5) {
+    // True spherical angle from vertical (avoids Math.hypot diagonal overestimate on 40-degree normal writing posture)
+    const rx = (Math.min(89.5, Math.abs(tx)) * Math.PI) / 180
+    const ry = (Math.min(89.5, Math.abs(ty)) * Math.PI) / 180
+    xyTiltDeg = (Math.atan(Math.hypot(Math.tan(rx), Math.tan(ry))) * 180) / Math.PI
+  }
+  const tiltDeg = hasAlt ? altTiltDeg : xyTiltDeg
 
   let azimuth = null
   if (tiltDeg > 1) {
-    if (
-      typeof e.azimuthAngle === 'number' &&
-      Number.isFinite(e.azimuthAngle) &&
-      (e.azimuthAngle !== 0 || altTiltDeg > 1)
-    ) {
+    if (hasAlt && typeof e.azimuthAngle === 'number' && Number.isFinite(e.azimuthAngle)) {
       azimuth = e.azimuthAngle
     } else if (xyTiltDeg > 1) {
       azimuth = Math.atan2(ty, tx)
     }
   }
   return { tiltDeg, azimuth }
+}
+
+// Sanitize high-frequency pointermove samples:
+//   - On iOS/iPadOS WebKit, skip getCoalescedEvents() because Safari 18.2+ can return reversed/backtracking batches.
+//   - On Desktop browsers, sort by timeStamp, drop duplicates/stale points, and reject backward jumps within a batch.
+function getMotionSamples(e) {
+  if (isAppleTouchWebKit || typeof e.getCoalescedEvents !== 'function') return [e]
+  const raw = e.getCoalescedEvents()
+  if (!raw || raw.length <= 1) return [e]
+
+  const list = raw.slice()
+  let outOfOrder = false
+  for (let i = 1; i < list.length; i++) {
+    if ((list[i].timeStamp || 0) < (list[i - 1].timeStamp || 0)) {
+      outOfOrder = true
+      break
+    }
+  }
+  if (outOfOrder) list.sort((a, b) => (a.timeStamp || 0) - (b.timeStamp || 0))
+
+  const dx = e.clientX - lastRawClientX
+  const dy = e.clientY - lastRawClientY
+  const len = Math.hypot(dx, dy)
+  const ux = len > 2 ? dx / len : 0
+  const uy = len > 2 ? dy / len : 0
+  let maxProj = -Infinity
+  const clean = []
+  let prevX = lastRawClientX
+  let prevY = lastRawClientY
+
+  for (let i = 0; i < list.length; i++) {
+    const ev = list[i]
+    const ts = ev.timeStamp || 0
+    if (ts > 0 && lastRawTs > 0 && ts < lastRawTs) continue
+    if (Math.abs(ev.clientX - prevX) < 0.05 && Math.abs(ev.clientY - prevY) < 0.05) continue
+    if (len > 2) {
+      const proj = (ev.clientX - lastRawClientX) * ux + (ev.clientY - lastRawClientY) * uy
+      if (proj < maxProj - 0.5) continue
+      if (proj > maxProj) maxProj = proj
+    }
+    clean.push(ev)
+    prevX = ev.clientX
+    prevY = ev.clientY
+  }
+  return clean.length ? clean : [e]
+}
+
+// Shortest modulo-180 degree interpolation for symmetric chisel highlighter cursor rotation.
+function lerpAngleDeg180(cur, target, factor) {
+  const diff = ((((target - cur + 90) % 180) + 180) % 180) - 90
+  return cur + diff * factor
 }
 
 // Extract normalized stylus pressure & tilt with parent-event fallback for Safari getCoalescedEvents() bug.
@@ -384,17 +462,62 @@ const cursorOnDark = computed(() => {
   return props.theme === 'dark'
 })
 
+function hidePencilHoverDom() {
+  if (pencilHoverVisible && pencilHoverCanvasEl.value) {
+    pencilHoverCanvasEl.value.style.opacity = '0'
+    pencilHoverVisible = false
+  }
+}
+
 function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
   const grp = cursorGroupEl.value
-  if (!grp) return
-  if (!visible || !cursorEnabled.value) {
-    if (cursorVisible) {
+  const isPencil = props.tool.kind === 'pen' && props.tool.pen === 'pencil'
+  const isHighlighter = props.tool.kind === 'pen' && props.tool.pen === 'highlighter'
+  const inBounds = visible && cursorEnabled.value && x >= 0 && y >= 0 && x <= props.board.w && y <= props.board.h
+
+  // Pencil uses an authentic textured graphite hover preview dot (no wireframe circle/ellipse rings!).
+  if (isPencil) {
+    if (grp && cursorVisible) {
       grp.setAttribute('opacity', '0')
       cursorVisible = false
     }
+    const hoverEl = pencilHoverCanvasEl.value
+    // Match native Apple PencilKit: show textured graphite preview while hovering (and for mouse drag),
+    // hide while physical Apple Pencil nib is actively touching glass so it never doubles live ink.
+    const showPencilPreview = inBounds && !(drawingNow && activePointerType === 'pen')
+    if (!hoverEl || !showPencilPreview) {
+      hidePencilHoverDom()
+      return
+    }
+    const m = cachedMetric || refreshMetric()
+    if (!m) {
+      hidePencilHoverDom()
+      return
+    }
+    const elX = m.offsetX + x * m.scale
+    const elY = m.offsetY + y * m.scale
+    hoverEl.style.transform = `translate3d(${(elX - PENCIL_HOVER_BOX / 2).toFixed(1)}px, ${(elY - PENCIL_HOVER_BOX / 2).toFixed(1)}px, 0)`
+    if (!pencilHoverVisible) {
+      hoverEl.style.opacity = '1'
+      pencilHoverVisible = true
+    }
+    const dpr = canvasDpr || safeCanvasDpr(props.board.w, props.board.h)
+    drawPencilHoverPreview(hoverEl, PENCIL_HOVER_BOX, dpr, {
+      color: props.tool.color || '#111111',
+      size: props.tool.size || 3,
+      opacity: props.tool.opacity ?? 0.92,
+      tilt,
+      azimuth,
+      scale: m.scale,
+      boardX: x,
+      boardY: y,
+    })
     return
   }
-  const inBounds = x >= 0 && y >= 0 && x <= props.board.w && y <= props.board.h
+
+  hidePencilHoverDom()
+
+  if (!grp) return
   if (!inBounds) {
     if (cursorVisible) {
       grp.setAttribute('opacity', '0')
@@ -407,18 +530,19 @@ function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
     cursorVisible = true
   }
 
-  const isHighlighter = props.tool.kind === 'pen' && props.tool.pen === 'highlighter'
-
   if (isHighlighter) {
-    // Chisel rounded-rectangle cursor for highlighter (圆角四边形荧光笔头)
-    const h = Math.max(10, props.tool.size || 26)
-    const w = Math.max(5.5, Math.round(h * 0.34))
-    const rx = Math.min(3.5, w * 0.42).toFixed(1)
+    // Chisel rounded-rectangle cursor for highlighter: strictly vertical (0 deg) by default,
+    // dynamically rotating in real time while drawing to stay flush with the flat stroke end.
+    const { w, h, rx } = highlighterStampMetrics(props.tool.size || 26)
     const xStr = (-w / 2).toFixed(1)
     const yStr = (-h / 2).toFixed(1)
     const wStr = w.toFixed(1)
     const hStr = h.toFixed(1)
-    cursorTransformEl.value?.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(-16)`)
+    const rxStr = rx.toFixed(1)
+    cursorTransformEl.value?.setAttribute(
+      'transform',
+      `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${hiCursorDeg.toFixed(1)})`,
+    )
     if (cursorOuterEl.value) cursorOuterEl.value.style.display = 'none'
     if (cursorInnerEl.value) cursorInnerEl.value.style.display = 'none'
     if (cursorHiOuterEl.value) {
@@ -427,7 +551,7 @@ function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
       cursorHiOuterEl.value.setAttribute('y', yStr)
       cursorHiOuterEl.value.setAttribute('width', wStr)
       cursorHiOuterEl.value.setAttribute('height', hStr)
-      cursorHiOuterEl.value.setAttribute('rx', rx)
+      cursorHiOuterEl.value.setAttribute('rx', rxStr)
     }
     if (cursorHiInnerEl.value) {
       cursorHiInnerEl.value.style.display = ''
@@ -435,7 +559,7 @@ function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
       cursorHiInnerEl.value.setAttribute('y', yStr)
       cursorHiInnerEl.value.setAttribute('width', wStr)
       cursorHiInnerEl.value.setAttribute('height', hStr)
-      cursorHiInnerEl.value.setAttribute('rx', rx)
+      cursorHiInnerEl.value.setAttribute('rx', rxStr)
       cursorHiInnerEl.value.setAttribute('fill', props.tool.color || '#fff01f')
     }
     return
@@ -446,30 +570,17 @@ function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
   if (cursorOuterEl.value) cursorOuterEl.value.style.display = ''
   if (cursorInnerEl.value) cursorInnerEl.value.style.display = ''
 
-  let rx = Math.max((props.tool.size || 5) / 2, 3.5)
-  let ry = rx
-  let deg = 0
-  let tilted = false
-  if (props.tool.kind === 'pen' && props.tool.pen === 'pencil' && tilt > 0.02) {
-    const sz = props.tool.size || 3
-    rx = Math.max(sz * 2.6, 10) * (0.45 + tilt * 0.95)
-    ry = Math.max(sz * 1.15, 4.6) * (0.68 + tilt * 0.48)
-    deg = azimuth !== null ? Math.round((azimuth * 180) / Math.PI) : 0
-    tilted = true
-  }
-
-  cursorTransformEl.value?.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${deg})`)
-  const rxStr = rx.toFixed(1)
-  const ryStr = ry.toFixed(1)
+  const r = Math.max((props.tool.size || 5) / 2, 3.5)
+  cursorTransformEl.value?.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)})`)
+  const rStr = r.toFixed(1)
   if (cursorOuterEl.value) {
-    cursorOuterEl.value.setAttribute('rx', rxStr)
-    cursorOuterEl.value.setAttribute('ry', ryStr)
+    cursorOuterEl.value.setAttribute('rx', rStr)
+    cursorOuterEl.value.setAttribute('ry', rStr)
   }
   if (cursorInnerEl.value) {
-    cursorInnerEl.value.setAttribute('rx', rxStr)
-    cursorInnerEl.value.setAttribute('ry', ryStr)
+    cursorInnerEl.value.setAttribute('rx', rStr)
+    cursorInnerEl.value.setAttribute('ry', rStr)
     if (props.tool.kind === 'eraser') cursorInnerEl.value.setAttribute('stroke-dasharray', '3 2.5')
-    else if (tilted) cursorInnerEl.value.setAttribute('stroke-dasharray', '2 2')
     else cursorInnerEl.value.removeAttribute('stroke-dasharray')
   }
   if (props.tool.kind === 'eraser') {
@@ -492,6 +603,10 @@ function clearLiveDom() {
     livePathEl.value.setAttribute('fill', 'none')
   }
   liveDotEl.value?.setAttribute('r', '0')
+  if (liveHiDotEl.value) {
+    liveHiDotEl.value.setAttribute('width', '0')
+    liveHiDotEl.value.setAttribute('height', '0')
+  }
 }
 
 function renderLiveDom() {
@@ -502,7 +617,7 @@ function renderLiveDom() {
   const size = props.tool.size || preset.defaultSize
   const color = props.tool.color || '#111111'
 
-  // Pencil renders continuously onto offscreen raw buffer + dirty-rect Retina grain composite onto live layer!
+  // Pencil renders continuously onto offscreen raw buffer via smooth Quadratic Bezier spans + dirty-rect Retina grain!
   if (preset.texture === 'graphite') {
     const buf = ensurePencilBuffers()
     if (!buf) return
@@ -529,14 +644,35 @@ function renderLiveDom() {
       buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
       buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
       pencilCarry = 0
+      pencilLastMid = null
       if (pointsBuf.length === 1) {
-        expand(stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0))
+        const dot = stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0)
+        pencilCarry = dot.carry
+        expand(dot)
+      } else if (pointsBuf.length === 2) {
+        const dot = stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0)
+        expand(dot)
+        const res = stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[1], opts, dot.carry)
+        pencilCarry = res.carry
+        expand(res)
       } else {
-        for (let i = 1; i < pointsBuf.length; i++) {
-          const res = stampRawSegment(buf.rawCtx, pointsBuf[i - 1], pointsBuf[i], opts, pencilCarry)
-          pencilCarry = res.carry
+        const dot = stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0)
+        expand(dot)
+        let prevMid = midpointPoint(pointsBuf[0], pointsBuf[1])
+        let res = stampRawSegment(buf.rawCtx, pointsBuf[0], prevMid, opts, dot.carry)
+        let carry = res.carry
+        expand(res)
+        for (let i = 1; i < pointsBuf.length - 1; i++) {
+          const nextMid = midpointPoint(pointsBuf[i], pointsBuf[i + 1])
+          res = stampRawQuad(buf.rawCtx, prevMid, pointsBuf[i], nextMid, opts, carry)
+          carry = res.carry
           expand(res)
+          prevMid = nextMid
         }
+        res = stampRawSegment(buf.rawCtx, prevMid, pointsBuf[pointsBuf.length - 1], opts, carry)
+        pencilCarry = res.carry
+        pencilLastMid = null
+        expand(res)
       }
       pencilStampedCount = pointsBuf.length
       if (minX !== Infinity) {
@@ -548,19 +684,27 @@ function renderLiveDom() {
     if (pencilStampedCount === 0) {
       buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
       buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
-      expand(stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0))
+      const dot = stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0)
+      pencilCarry = dot.carry
+      pencilLastMid = null
+      expand(dot)
       pencilStampedCount = 1
     }
     while (pencilStampedCount < pointsBuf.length) {
-      const res = stampRawSegment(
-        buf.rawCtx,
-        pointsBuf[pencilStampedCount - 1],
-        pointsBuf[pencilStampedCount],
-        opts,
-        pencilCarry,
-      )
-      pencilCarry = res.carry
-      expand(res)
+      const idx = pencilStampedCount
+      if (idx === 1) {
+        const m0 = midpointPoint(pointsBuf[0], pointsBuf[1])
+        const res = stampRawSegment(buf.rawCtx, pointsBuf[0], m0, opts, pencilCarry)
+        pencilCarry = res.carry
+        pencilLastMid = m0
+        expand(res)
+      } else {
+        const nextMid = midpointPoint(pointsBuf[idx - 1], pointsBuf[idx])
+        const res = stampRawQuad(buf.rawCtx, pencilLastMid || pointsBuf[idx - 2], pointsBuf[idx - 1], nextMid, opts, pencilCarry)
+        pencilCarry = res.carry
+        pencilLastMid = nextMid
+        expand(res)
+      }
       pencilStampedCount++
     }
     if (minX !== Infinity) {
@@ -573,10 +717,12 @@ function renderLiveDom() {
   const blend = preset.blend === 'multiply' ? 'multiply' : ''
   const pathNode = livePathEl.value
   const dotNode = liveDotEl.value
+  const hiDotNode = liveHiDotEl.value
 
   // Uniform-width pens (fineliner & highlighter) render as C1-smooth Quadratic Bezier centerlines.
   if (preset.renderKind === 'stroke') {
-    const d = centerlinePath(pointsBuf, preset.id === 'highlighter' ? 0.58 : 0.55)
+    const isHighlighter = preset.id === 'highlighter'
+    const d = centerlinePath(pointsBuf, { sharpCorners: isHighlighter })
     if (d && pathNode) {
       pathNode.setAttribute('d', d)
       pathNode.setAttribute('fill', 'none')
@@ -584,11 +730,33 @@ function renderLiveDom() {
       pathNode.setAttribute('stroke-width', String(size))
       pathNode.setAttribute('stroke-opacity', opacity)
       pathNode.setAttribute('stroke-linecap', preset.linecap || 'round')
-      pathNode.setAttribute('stroke-linejoin', 'round')
+      pathNode.setAttribute('stroke-linejoin', preset.linejoin || 'round')
+      if (preset.miterlimit) pathNode.setAttribute('stroke-miterlimit', String(preset.miterlimit))
+      else pathNode.removeAttribute('stroke-miterlimit')
       pathNode.style.mixBlendMode = blend
       dotNode?.setAttribute('r', '0')
+      if (hiDotNode) {
+        hiDotNode.setAttribute('width', '0')
+        hiDotNode.setAttribute('height', '0')
+      }
+    } else if (isHighlighter && hiDotNode && pointsBuf.length) {
+      pathNode?.setAttribute('d', '')
+      dotNode?.setAttribute('r', '0')
+      const { w, h, rx } = highlighterStampMetrics(size)
+      hiDotNode.setAttribute('x', String(pointsBuf[0][0] - w / 2))
+      hiDotNode.setAttribute('y', String(pointsBuf[0][1] - h / 2))
+      hiDotNode.setAttribute('width', String(w))
+      hiDotNode.setAttribute('height', String(h))
+      hiDotNode.setAttribute('rx', String(rx))
+      hiDotNode.setAttribute('fill', color)
+      hiDotNode.setAttribute('fill-opacity', opacity)
+      hiDotNode.style.mixBlendMode = blend
     } else if (dotNode && pointsBuf.length) {
       pathNode?.setAttribute('d', '')
+      if (hiDotNode) {
+        hiDotNode.setAttribute('width', '0')
+        hiDotNode.setAttribute('height', '0')
+      }
       dotNode.setAttribute('cx', String(pointsBuf[0][0]))
       dotNode.setAttribute('cy', String(pointsBuf[0][1]))
       dotNode.setAttribute('r', String(dotRadius(size)))
@@ -612,8 +780,16 @@ function renderLiveDom() {
     pathNode.setAttribute('fill-opacity', opacity)
     pathNode.style.mixBlendMode = blend
     dotNode?.setAttribute('r', '0')
+    if (hiDotNode) {
+      hiDotNode.setAttribute('width', '0')
+      hiDotNode.setAttribute('height', '0')
+    }
   } else if (dotNode && pointsBuf.length) {
     pathNode?.setAttribute('d', '')
+    if (hiDotNode) {
+      hiDotNode.setAttribute('width', '0')
+      hiDotNode.setAttribute('height', '0')
+    }
     dotNode.setAttribute('cx', String(pointsBuf[0][0]))
     dotNode.setAttribute('cy', String(pointsBuf[0][1]))
     dotNode.setAttribute('r', String(dotRadius(size)))
@@ -794,15 +970,53 @@ function onPointerDown(e) {
   realPressure = false
   pencilCarry = 0
   pencilStampedCount = 0
+  pencilLastMid = null
   pencilFullRedrawLive = false
+  lastRawClientX = e.clientX
+  lastRawClientY = e.clientY
+  lastRawTs = e.timeStamp || 0
+  hiCursorDeg = 0
+  hiHasMoved = false
   strokeFilter.reset()
   const stylus = extractStylus(e)
   if (stylus.hasRealPressure) realPressure = true
   if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
+  if (e.pointerType !== 'touch') {
+    lastHoverX = x
+    lastHoverY = y
+    lastHoverTilt = stylus.tilt
+    lastHoverAzimuth = stylus.azimuth
+    updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
+  }
   const f = strokeFilter.filter(x, y, stylus.pressure, e.timeStamp || performance.now())
   pointsBuf = [makePoint(f.x, f.y, { ...stylus, pressure: f.pressure })]
   scheduleLiveDom()
   emitLiveThrottled(pointsBuf)
+}
+
+function updateHighlighterCursorAngle(curX, curY) {
+  if (!drawingNow || props.tool.kind !== 'pen' || props.tool.pen !== 'highlighter' || !pointsBuf.length) return
+  // Find an anchor point ~6-14px behind the live nib so cursor tracks real drawing angle smoothly without 1px jitter.
+  let ax = pointsBuf[0][0]
+  let ay = pointsBuf[0][1]
+  for (let i = pointsBuf.length - 1; i >= 0; i--) {
+    const d = Math.hypot(curX - pointsBuf[i][0], curY - pointsBuf[i][1])
+    if (d >= 6) {
+      ax = pointsBuf[i][0]
+      ay = pointsBuf[i][1]
+      break
+    }
+  }
+  const dx = curX - ax
+  const dy = curY - ay
+  if (Math.hypot(dx, dy) < 2.5) return
+  const targetDeg = (Math.atan2(dy, dx) * 180) / Math.PI
+  if (!hiHasMoved) {
+    hiCursorDeg = ((((targetDeg + 90) % 180) + 180) % 180) - 90
+    hiHasMoved = true
+  } else {
+    hiCursorDeg = lerpAngleDeg180(hiCursorDeg, targetDeg, 0.48)
+  }
 }
 
 function onPointerMove(e) {
@@ -822,16 +1036,23 @@ function onPointerMove(e) {
       lastHoverTilt = 0
       lastHoverAzimuth = null
     }
-    updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
-    if (props.tool.kind === 'eraser' && !erasingNow) scheduleHoverErasePreview()
   }
   emitCursorThrottled(x, y, e.buttons > 0)
-  if (e.pointerId !== activePointer) return
+
+  if (e.pointerId !== activePointer) {
+    if (e.pointerType !== 'touch') {
+      updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
+      if (props.tool.kind === 'eraser' && !erasingNow) scheduleHoverErasePreview()
+    }
+    return
+  }
   lastActiveTs = Date.now()
 
-  // High-refresh 120Hz/240Hz Apple Pencil & tablet sampling via getCoalescedEvents.
-  const batch = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
-  const samples = batch.length ? batch : [e]
+  // Sanitized high-frequency samples (skips buggy Safari iPadOS getCoalescedEvents reversals!).
+  const samples = getMotionSamples(e)
+  lastRawClientX = e.clientX
+  lastRawClientY = e.clientY
+  if (e.timeStamp) lastRawTs = e.timeStamp
 
   if (erasingNow) {
     for (let i = 0; i < samples.length; i++) {
@@ -840,10 +1061,14 @@ function onPointerMove(e) {
       sweepErase(prev.x, prev.y, pt.x, pt.y)
       lastErasePt = pt
     }
+    if (e.pointerType !== 'touch') updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
     return
   }
 
-  if (!drawingNow) return
+  if (!drawingNow) {
+    if (e.pointerType !== 'touch') updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
+    return
+  }
 
   let changed = false
   for (let i = 0; i < samples.length; i++) {
@@ -894,6 +1119,12 @@ function onPointerMove(e) {
     changed = true
   }
 
+  // Update highlighter cursor angle from live stroke tangent BEFORE syncing cursor DOM (0-frame lag!).
+  updateHighlighterCursorAngle(x, y)
+  if (e.pointerType !== 'touch') {
+    updateCursorDom(x, y, true, lastHoverTilt, lastHoverAzimuth)
+  }
+
   if (changed) {
     scheduleLiveDom()
     emitLiveThrottled(pointsBuf)
@@ -902,6 +1133,7 @@ function onPointerMove(e) {
 
 function endGesture(e) {
   if (e && activePointer !== null && e.pointerId !== undefined && e.pointerId !== activePointer) return
+  const wasTouch = activePointerType === 'touch'
   activePointer = null
   activePointerType = ''
 
@@ -915,14 +1147,33 @@ function endGesture(e) {
   }
 
   if (!drawingNow) return
-  // Flush any pending live pencil segments before committing so there's zero frame flicker.
+  // Flush any pending live pencil segments AND final Quadratic Bezier half-tail before committing.
   if (liveDirty) renderLiveDom()
+  if (props.tool.kind === 'pen' && props.tool.pen === 'pencil' && pointsBuf.length >= 2 && pencilLastMid) {
+    const buf = ensurePencilBuffers()
+    if (buf) {
+      const preset = PEN_BY_ID.pencil
+      const opts = {
+        color: props.tool.color || '#111111',
+        size: props.tool.size || preset.defaultSize,
+        opacity: props.tool.opacity ?? preset.defaultOpacity,
+        simulatePressure: !realPressure,
+      }
+      const res = stampRawSegment(buf.rawCtx, pencilLastMid, pointsBuf[pointsBuf.length - 1], opts, pencilCarry)
+      if (!res.empty) {
+        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, res.minX, res.minY, res.maxX, res.maxY, 1)
+      }
+    }
+  }
   drawingNow = false
   straight = null
+  hiCursorDeg = 0
+  hiHasMoved = false
   const pts = pointsBuf
   pointsBuf = []
   pencilCarry = 0
   pencilStampedCount = 0
+  pencilLastMid = null
   pencilFullRedrawLive = false
   clearLiveDom()
   if (!pts.length) {
@@ -941,12 +1192,18 @@ function endGesture(e) {
       renderedPencils.push({ id: committed.id, color: committed.color || '#111111' })
     }
   }
+  // Restore hover preview immediately on lift (vertical 0 deg for highlighter, textured graphite dot for pencil).
+  if (!wasTouch && lastHoverX >= 0 && lastHoverY >= 0) {
+    updateCursorDom(lastHoverX, lastHoverY, true, lastHoverTilt, lastHoverAzimuth)
+  }
   emit('commit', committed)
 }
 
 function onPointerLeave(e) {
   lastHoverTilt = 0
   lastHoverAzimuth = null
+  hiCursorDeg = 0
+  hiHasMoved = false
   updateCursorDom(0, 0, false)
   setHoverEraseDom(null)
   // On iPadOS, pointerleave can fire transiently during pointer capture — only end if no buttons are pressed.
@@ -968,10 +1225,16 @@ function onWindowBlur() {
 }
 
 watch(
-  () => [props.tool.kind, props.tool.pen, props.tool.size, props.tool.color],
+  () => [props.tool.kind, props.tool.pen, props.tool.size, props.tool.color, props.tool.opacity, props.disabled],
   () => {
+    hiCursorDeg = 0
+    hiHasMoved = false
     if (props.tool.kind !== 'eraser') setHoverEraseDom(null)
-    if (cursorVisible) updateCursorDom(lastHoverX, lastHoverY, true, lastHoverTilt, lastHoverAzimuth)
+    if (props.disabled) {
+      updateCursorDom(0, 0, false)
+    } else if (cursorVisible || pencilHoverVisible) {
+      updateCursorDom(lastHoverX, lastHoverY, true, lastHoverTilt, lastHoverAzimuth)
+    }
   },
 )
 
@@ -1028,16 +1291,27 @@ const renderedLayers = computed(() => {
           const st = all[i]
           const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
           const isStroke = preset.renderKind === 'stroke'
+          const isHighlighter = preset.id === 'highlighter'
+          const size = st.size || preset.defaultSize || 4
+          const pt0 = st.points?.length ? st.points[0] : null
+          let hiRect = null
+          if (isHighlighter && pt0) {
+            const { w, h, rx } = highlighterStampMetrics(size)
+            hiRect = { x: pt0[0] - w / 2, y: pt0[1] - h / 2, w, h, rx }
+          }
           return {
             id: st.id ?? i,
             d: cachedStrokePath(st),
             isStroke,
-            size: st.size || preset.defaultSize || 4,
+            size,
             linecap: preset.linecap || 'round',
+            linejoin: preset.linejoin || 'round',
+            miterlimit: preset.miterlimit || undefined,
             color: st.color || '#111111',
             opacity: st.opacity ?? preset.defaultOpacity ?? 1,
             blend: preset.blend === 'multiply',
-            dot: st.points?.length ? { x: st.points[0][0], y: st.points[0][1], r: dotRadius(st.size || 4) } : null,
+            hiRect,
+            dot: !isHighlighter && pt0 ? { x: pt0[0], y: pt0[1], r: dotRadius(size) } : null,
           }
         }),
     }))
@@ -1060,6 +1334,8 @@ const wrapStyle = computed(() => {
     <!-- Dedicated 120fps High-DPI Canvas 2D layers for continuous zero-banding graphite pencil strokes -->
     <canvas ref="pencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
     <canvas ref="livePencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
+    <!-- Textured graphite hover preview dot for Apple Pencil & mouse (no wireframe ring, no cast shadow) -->
+    <canvas ref="pencilHoverCanvasEl" class="gm-pencil-hover" aria-hidden="true" />
 
     <!-- Crisp Vector SVG layer for pen, fineliner, highlighter, and direct-DOM hover cursor -->
     <svg
@@ -1130,13 +1406,26 @@ const wrapStyle = computed(() => {
                   :stroke-width="s.size"
                   :stroke-opacity="s.opacity"
                   :stroke-linecap="s.linecap"
-                  stroke-linejoin="round"
+                  :stroke-linejoin="s.linejoin"
+                  :stroke-miterlimit="s.miterlimit"
                   :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
                 />
                 <path
                   v-else-if="s.d"
                   :ref="(el) => bindStrokeEl(s.id, el)"
                   :d="s.d"
+                  :fill="s.color"
+                  :fill-opacity="s.opacity"
+                  :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
+                />
+                <rect
+                  v-else-if="s.hiRect"
+                  :ref="(el) => bindStrokeEl(s.id, el)"
+                  :x="s.hiRect.x"
+                  :y="s.hiRect.y"
+                  :width="s.hiRect.w"
+                  :height="s.hiRect.h"
+                  :rx="s.hiRect.rx"
                   :fill="s.color"
                   :fill-opacity="s.opacity"
                   :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
@@ -1158,6 +1447,7 @@ const wrapStyle = computed(() => {
           <!-- Direct-DOM rAF-batched live stroke for vector pens (0 Vue re-renders while drawing!) -->
           <path ref="livePathEl" d="" fill="none" />
           <circle ref="liveDotEl" cx="0" cy="0" r="0" fill="none" />
+          <rect ref="liveHiDotEl" x="0" y="0" width="0" height="0" rx="0" fill="none" />
         </g>
 
         <!-- Direct-DOM 120fps brush / tilted pencil shading ellipse / whole-stroke eraser cursor -->

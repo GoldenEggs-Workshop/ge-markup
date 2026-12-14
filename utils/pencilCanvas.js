@@ -1,13 +1,15 @@
-// Apple PencilKit-grade Continuous Two-Buffer Soft-Gaussian + 1:1 Retina Micro-Grain Pencil Engine.
+// Apple PencilKit-grade Continuous Two-Buffer Soft-Core 2B + 1:1 Retina Micro-Grain Pencil Engine.
 // Eliminates all segment-boundary overlap & light-dark banding:
-//   - Raw smooth Gaussian dabs stamp continuously onto an offscreen raw stroke buffer with exact uniform
-//     step spacing (`carry` preserved seamlessly across all pointermove events).
+//   - Smooth midpoint Quadratic Bezier dabs stamp continuously onto an offscreen raw stroke buffer
+//     with strictly uniform arc-length step spacing (`carry` preserved seamlessly across segments).
 //   - Only the tiny dirty rectangle of newly stamped dabs is masked against ONE single continuous
 //     world-locked 1:1 Retina high-frequency sandpaper grain pattern onto the visible live pencil canvas.
+//   - Live textured graphite hover preview shares the exact tip/shade sprites & world-locked paper grain.
 //   - On pointerup, live canvas blits cleanly onto the committed canvas (100% bit-identical to full redraw).
 import { parseHexRgb } from './colors.js'
 
 const GRAIN_PX = 256
+const GRAIN_CSS = GRAIN_PX / 2 // 128 CSS px tile @ 2x Retina
 const TIP_SIZE = 48
 
 function hash2(x, y, seed) {
@@ -50,6 +52,40 @@ function lerpAngle(a, b, f) {
   return a + diff * f
 }
 
+export function midpointPoint(a, b) {
+  const x = (a[0] + b[0]) * 0.5
+  const y = (a[1] + b[1]) * 0.5
+  const p = ((a[2] ?? 0.5) + (b[2] ?? 0.5)) * 0.5
+  const t = ((a[3] ?? 0) + (b[3] ?? 0)) * 0.5
+  const azA = typeof a[4] === 'number' ? a[4] : null
+  const azB = typeof b[4] === 'number' ? b[4] : null
+  if (t > 0 || azA !== null || azB !== null) {
+    const az = lerpAngle(azA, azB, 0.5)
+    return az !== null ? [x, y, p, t, az] : [x, y, p, t]
+  }
+  return [x, y, p]
+}
+
+export function uprightRadius(size, pCurve) {
+  return Math.max(1.35, (size || 3) * (0.5 + pCurve * 0.22))
+}
+
+export function shadeRadii(size, tilt) {
+  const s = size || 3
+  return {
+    rx: Math.max(s * 2.5, 10) * (0.45 + tilt * 0.95),
+    ry: Math.max(s * 1.15, 4.6) * (0.68 + tilt * 0.48),
+  }
+}
+
+export function pencilStep(size, tilt = 0) {
+  if (tilt > 0.02) {
+    const { ry } = shadeRadii(size, tilt)
+    return Math.max(1.2, ry * 0.3)
+  }
+  return Math.max(0.45, uprightRadius(size, 0.45) * 0.32)
+}
+
 // Single continuous 1:1 Retina high-frequency sandpaper paper-tooth tile (ZERO low-frequency blotches!).
 let grainCanvas = null
 const grainPatternMap = new WeakMap()
@@ -66,14 +102,14 @@ function ensureGrainCanvas() {
 
   for (let y = 0; y < GRAIN_PX; y++) {
     for (let x = 0; x < GRAIN_PX; x++) {
-      // Pure high-frequency fine sandpaper micro-grain (1-2 device px) — completely uniform across every 4x4 block!
+      // Pure high-frequency fine sandpaper micro-grain (1-2 device px) — uniform across every 4x4 block.
       const grit = hash2(x, y, 41)
       const pore = periodicNoise(x, y, GRAIN_PX, 128, 83)
       const tooth = periodicNoise(x, y, GRAIN_PX, 64, 157)
       const v = grit * 0.52 + pore * 0.32 + tooth * 0.16
 
-      // Crisp paper valleys (alpha ~ 0.08) and rich paper peaks (alpha = 1.0) — ~68% average transmission
-      const a = v < 0.26 ? 0.08 : 0.08 + 0.92 * Math.pow((v - 0.26) / 0.74, 0.62)
+      // Crisp paper valleys (alpha ~ 0.12) and rich paper peaks (alpha = 1.0) — ~74% average transmission
+      const a = v < 0.22 ? 0.12 : 0.12 + 0.88 * Math.pow((v - 0.22) / 0.78, 0.55)
       const idx = (y * GRAIN_PX + x) * 4
       d[idx] = 255
       d[idx + 1] = 255
@@ -100,10 +136,39 @@ function getGrainPattern(ctx) {
   return pat
 }
 
-// Smooth Gaussian brush sprites cached per color (upright crisp core + tilted velvety ellipse)
+// Brush sprites cached per color:
+//   - tip:   rich solid-core 2B upright graphite tip (solid core r <= 0.52 + smooth velvety feather)
+//   - shade: soft Gaussian ellipse for broad tilted graphite shading (>50 deg)
 const tipCache = new Map()
 
-function buildGaussianSprite(rgb, exponent) {
+function buildTipSprite(rgb) {
+  const c = document.createElement('canvas')
+  c.width = TIP_SIZE
+  c.height = TIP_SIZE
+  const ctx = c.getContext('2d')
+  if (!ctx) return c
+  const img = ctx.createImageData(TIP_SIZE, TIP_SIZE)
+  const d = img.data
+  const half = (TIP_SIZE - 1) / 2
+  for (let y = 0; y < TIP_SIZE; y++) {
+    for (let x = 0; x < TIP_SIZE; x++) {
+      const nx = (x - half) / half
+      const ny = (y - half) / half
+      const r = Math.hypot(nx, ny)
+      if (r >= 1) continue
+      const a = r <= 0.52 ? 1 : Math.pow((1 - r) / 0.48, 1.35)
+      const idx = (y * TIP_SIZE + x) * 4
+      d[idx] = rgb[0]
+      d[idx + 1] = rgb[1]
+      d[idx + 2] = rgb[2]
+      d[idx + 3] = Math.round(clamp(a, 0, 1) * 255)
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  return c
+}
+
+function buildShadeSprite(rgb, exponent = 1.85) {
   const c = document.createElement('canvas')
   c.width = TIP_SIZE
   c.height = TIP_SIZE
@@ -138,8 +203,8 @@ function getTipSprites(color) {
   if (typeof document === 'undefined') return null
   const rgb = parseHexRgb(key) || [17, 17, 17]
   const bundle = {
-    tip: buildGaussianSprite(rgb, 1.3),
-    shade: buildGaussianSprite(rgb, 2.2),
+    tip: buildTipSprite(rgb),
+    shade: buildShadeSprite(rgb, 1.85),
   }
   if (tipCache.size >= 24) {
     const first = tipCache.keys().next().value
@@ -150,9 +215,8 @@ function getTipSprites(color) {
 }
 
 /**
- * Stamp smooth continuous Gaussian dabs along p0 -> p1 onto `rawCtx` with strictly uniform step spacing.
- * Returns { carry, minX, minY, maxX, maxY } dirty bounding box (in CSS board coords).
- * Never varies density by segment length -> 100% eliminates dashed / beaded banding!
+ * Stamp smooth continuous graphite dabs along p0 -> p1 onto `rawCtx` with strictly uniform step spacing.
+ * Returns { carry, empty, minX, minY, maxX, maxY } dirty bounding box (in CSS board coords).
  */
 export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
   const sprites = getTipSprites(opts.color)
@@ -191,33 +255,32 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
   rawCtx.globalCompositeOperation = 'source-over'
 
   if (dist < 0.05) {
-    const p = sim ? 0.68 : clamp(pr0, 0.05, 1)
-    const pCurve = Math.pow(p, 0.55)
+    const p = sim ? 0.52 : clamp(pr0, 0.02, 1)
     if (t0 > 0.02) {
-      const rx = Math.max(size * 2.6, 10) * (0.45 + t0 * 0.95)
-      const ry = Math.max(size * 1.15, 4.6) * (0.68 + t0 * 0.48)
+      const pCurve = Math.pow(p, 0.52)
+      const { rx, ry } = shadeRadii(size, t0)
       const angle = az0 !== null ? az0 : 0
       rawCtx.save()
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.24 + pCurve * 0.62), 0.12, 0.94)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.2 + pCurve * 0.58), 0.14, 0.9)
       rawCtx.translate(x0, y0)
       rawCtx.rotate(angle)
       rawCtx.drawImage(sprites.shade, -rx, -ry, rx * 2, ry * 2)
       rawCtx.restore()
       touch(x0, y0, Math.max(rx, ry) + 2)
     } else {
-      const r = Math.max(1.25, size * (0.46 + pCurve * 0.22))
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.34 + pCurve * 0.62), 0.2, 0.98)
+      const pCurve = Math.pow(p, 0.46)
+      const r = uprightRadius(size, pCurve)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.34 + pCurve * 0.62), 0.24, 0.98)
       rawCtx.drawImage(sprites.tip, x0 - r, y0 - r, r * 2, r * 2)
       touch(x0, y0, r + 2)
     }
     rawCtx.globalAlpha = 1
-    return { carry: 0, empty: false, minX, minY, maxX, maxY }
+    return { carry: pencilStep(size, t0), empty: false, minX, minY, maxX, maxY }
   }
 
   const dirAngle = Math.atan2(dy, dx)
   const maxTilt = Math.max(t0, t1)
-  // Uniform spacing strictly proportional to brush size -> identical overlap density at every speed!
-  const step = maxTilt > 0.02 ? Math.max(1.4, size * 0.34) : Math.max(0.6, size * 0.2)
+  const step = pencilStep(size, maxTilt)
   let d = carry
 
   while (d <= dist) {
@@ -227,26 +290,26 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
     const pr = pr0 + (pr1 - pr0) * f
     const tilt = t0 + (t1 - t0) * f
     const az = lerpAngle(az0, az1, f)
-    // Smooth steady pressure for mouse (no choppy per-event dist jumping!); concave Apple Pencil curve for stylus!
-    const p = sim ? 0.68 : clamp(pr, 0.04, 1)
 
     if (tilt > 0.02) {
-      const pCurve = Math.pow(p, 0.6)
-      const rx = Math.max(size * 2.6, 10) * (0.45 + tilt * 0.95)
-      const ry = Math.max(size * 1.15, 4.6) * (0.68 + tilt * 0.48)
+      const p = sim ? 0.52 : clamp(pr, 0.02, 1)
+      const pCurve = Math.pow(p, 0.52)
+      const { rx, ry } = shadeRadii(size, tilt)
       const angle = az !== null ? az : dirAngle + Math.PI / 2
       rawCtx.save()
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.09 + pCurve * 0.3) * (1 - tilt * 0.14), 0.05, 0.44)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.08 + pCurve * 0.3) * (1 - tilt * 0.12), 0.06, 0.46)
       rawCtx.translate(x, y)
       rawCtx.rotate(angle)
       rawCtx.drawImage(sprites.shade, -rx, -ry, rx * 2, ry * 2)
       rawCtx.restore()
       touch(x, y, Math.max(rx, ry) + 2)
     } else {
-      const pCurve = Math.pow(p, 0.55)
-      const r = Math.max(1.2, size * (0.45 + pCurve * 0.22))
-      // Normal Apple Pencil handwriting (~0.18-0.30 pressure) writes crisply & dark right away, while light touch stays pale!
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.14 + pCurve * 0.44), 0.08, 0.68)
+      const p = sim ? 0.48 : clamp(pr, 0.02, 1)
+      const pCurve = Math.pow(p, 0.46)
+      const r = uprightRadius(size, pCurve)
+      // Rich 2B graphite response: feather touch (~0.02) stays light silver-grey while normal writing (~0.15-0.35)
+      // writes crisp, confident dark graphite immediately.
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.06 + pCurve * 0.66), 0.08, 0.86)
       rawCtx.drawImage(sprites.tip, x - r, y - r, r * 2, r * 2)
       touch(x, y, r + 2)
     }
@@ -256,6 +319,69 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
   rawCtx.globalAlpha = 1
   return {
     carry: d - dist,
+    empty: minX === Infinity,
+    minX,
+    minY,
+    maxX,
+    maxY,
+  }
+}
+
+/**
+ * Stamp smooth continuous dabs along a Quadratic Bezier span `a -> ctrl -> b` while preserving exact `carry`.
+ * Eliminates polygonal facets during fast 60Hz/120Hz iPad sweeps while keeping 100% uniform ink density.
+ */
+export function stampRawQuad(rawCtx, a, ctrl, b, opts, carry = 0) {
+  const poly = Math.hypot(ctrl[0] - a[0], ctrl[1] - a[1]) + Math.hypot(b[0] - ctrl[0], b[1] - ctrl[1])
+  if (poly < 1.5) return stampRawSegment(rawCtx, a, b, opts, carry)
+  const sub = Math.max(1, Math.min(8, Math.ceil(poly / 6)))
+
+  const p0 = a[2] ?? 0.5
+  const p1 = ctrl[2] ?? 0.5
+  const p2 = b[2] ?? 0.5
+  const t0 = a[3] ?? 0
+  const t1 = ctrl[3] ?? 0
+  const t2 = b[3] ?? 0
+  const az0 = typeof a[4] === 'number' ? a[4] : null
+  const az1 = typeof ctrl[4] === 'number' ? ctrl[4] : null
+  const az2 = typeof b[4] === 'number' ? b[4] : null
+
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let prev = a
+  let curCarry = carry
+
+  for (let i = 1; i <= sub; i++) {
+    const u = i / sub
+    const inv = 1 - u
+    const x = inv * inv * a[0] + 2 * inv * u * ctrl[0] + u * u * b[0]
+    const y = inv * inv * a[1] + 2 * inv * u * ctrl[1] + u * u * b[1]
+    const pr = inv * inv * p0 + 2 * inv * u * p1 + u * u * p2
+    const tilt = inv * inv * t0 + 2 * inv * u * t1 + u * u * t2
+    let pt
+    if (tilt > 0 || az0 !== null || az1 !== null || az2 !== null) {
+      const azA = lerpAngle(az0, az1, u)
+      const azB = lerpAngle(az1, az2, u)
+      const az = lerpAngle(azA, azB, u)
+      pt = az !== null ? [x, y, pr, tilt, az] : [x, y, pr, tilt]
+    } else {
+      pt = [x, y, pr]
+    }
+    const res = stampRawSegment(rawCtx, prev, pt, opts, curCarry)
+    curCarry = res.carry
+    if (!res.empty) {
+      if (res.minX < minX) minX = res.minX
+      if (res.minY < minY) minY = res.minY
+      if (res.maxX > maxX) maxX = res.maxX
+      if (res.maxY > maxY) maxY = res.maxY
+    }
+    prev = pt
+  }
+
+  return {
+    carry: curCarry,
     empty: minX === Infinity,
     minX,
     minY,
@@ -304,10 +430,90 @@ export function compositeGrainRect(rawCanvas, destCtx, dpr, boardW, boardH, minX
 }
 
 /**
- * Render one full committed pencil stroke onto `targetCtx` using a reusable raw + live buffer pair
- * (100% bit-identical to incremental live rendering, zero banding!).
+ * Render the Apple PencilKit-style textured graphite hover preview dot onto a tiny overlay canvas
+ * (no wireframe rings, no cast shadow — pure textured upright graphite point or live tilted shading patch).
  */
-export function drawPencilStrokeBuffered(rawCanvas, rawCtx, tempCanvas, tempCtx, targetCtx, dpr, boardW, boardH, stroke, opacityScale = 1) {
+export function drawPencilHoverPreview(
+  canvas,
+  boxSize,
+  dpr,
+  { color = '#111111', size = 3, opacity = 0.92, tilt = 0, azimuth = null, scale = 1, boardX = 0, boardY = 0 } = {},
+) {
+  if (!canvas) return
+  const bw = Math.max(1, Math.round(boxSize * dpr))
+  if (canvas.width !== bw || canvas.height !== bw) {
+    canvas.width = bw
+    canvas.height = bw
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const sprites = getTipSprites(color)
+  if (!sprites) return
+
+  ctx.save()
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, boxSize, boxSize)
+
+  const cx = boxSize * 0.5
+  const cy = boxSize * 0.5
+  const sc = Math.max(0.25, scale || 1)
+  ctx.globalCompositeOperation = 'source-over'
+
+  if (tilt > 0.02) {
+    const { rx, ry } = shadeRadii(size, tilt)
+    const srx = Math.min(boxSize * 0.44, rx * sc)
+    const sry = Math.min(boxSize * 0.44, ry * sc)
+    const angle = azimuth !== null ? azimuth : 0
+    ctx.save()
+    ctx.translate(cx, cy)
+    ctx.rotate(angle)
+    // Broad velvety graphite side contact + subtle denser core slightly toward the nib tip
+    ctx.globalAlpha = clamp(opacity * 0.68, 0.36, 0.8)
+    ctx.drawImage(sprites.shade, -srx, -sry, srx * 2, sry * 2)
+    ctx.globalAlpha = clamp(opacity * 0.52, 0.28, 0.68)
+    ctx.drawImage(sprites.shade, -srx * 0.72, -sry * 0.64, srx * 1.24, sry * 1.28)
+    ctx.restore()
+  } else {
+    const r = Math.min(boxSize * 0.42, Math.max(2.6, uprightRadius(size, 0.4) * sc))
+    ctx.globalAlpha = clamp(opacity * 0.88, 0.55, 0.95)
+    ctx.drawImage(sprites.tip, cx - r, cy - r, r * 2, r * 2)
+  }
+
+  // Mask with exact world-locked 1:1 Retina paper grain so preview matches the underlying paper tooth pixel-for-pixel.
+  const gc = ensureGrainCanvas()
+  if (gc) {
+    const pat = ctx.createPattern(gc, 'repeat')
+    if (pat) {
+      if (typeof DOMMatrix !== 'undefined' && typeof pat.setTransform === 'function') {
+        const ox = (((boardX * sc - cx) % GRAIN_CSS) + GRAIN_CSS) % GRAIN_CSS
+        const oy = (((boardY * sc - cy) % GRAIN_CSS) + GRAIN_CSS) % GRAIN_CSS
+        pat.setTransform(new DOMMatrix().translate(-ox, -oy).scale(0.5, 0.5))
+      }
+      ctx.globalCompositeOperation = 'destination-in'
+      ctx.globalAlpha = 1
+      ctx.fillStyle = pat
+      ctx.fillRect(0, 0, boxSize, boxSize)
+    }
+  }
+  ctx.restore()
+}
+
+/**
+ * Render one full committed pencil stroke onto `targetCtx` using a reusable raw + live buffer pair
+ * (100% bit-identical to incremental live Quadratic Bezier rendering, zero banding!).
+ */
+export function drawPencilStrokeBuffered(
+  rawCanvas,
+  rawCtx,
+  tempCanvas,
+  tempCtx,
+  targetCtx,
+  dpr,
+  boardW,
+  boardH,
+  stroke,
+  opacityScale = 1,
+) {
   const pts = stroke?.points
   if (!Array.isArray(pts) || !pts.length) return
   const opts = {
@@ -331,7 +537,6 @@ export function drawPencilStrokeBuffered(rawCanvas, rawCtx, tempCanvas, tempCtx,
     if (r.maxY > maxY) maxY = r.maxY
   }
 
-  // Clear only the stroke's loose bounding area? Compute tight clear first so redraw stays blazing fast!
   let sMinX = Infinity
   let sMinY = Infinity
   let sMaxX = -Infinity
@@ -354,13 +559,26 @@ export function drawPencilStrokeBuffered(rawCanvas, rawCtx, tempCanvas, tempCtx,
   rawCtx.clearRect(cx, cy, cw, ch)
   if (pts.length === 1) {
     expand(stampRawSegment(rawCtx, pts[0], pts[0], opts, 0))
+  } else if (pts.length === 2) {
+    const dot = stampRawSegment(rawCtx, pts[0], pts[0], opts, 0)
+    expand(dot)
+    expand(stampRawSegment(rawCtx, pts[0], pts[1], opts, dot.carry))
   } else {
-    let carry = 0
-    for (let i = 1; i < pts.length; i++) {
-      const res = stampRawSegment(rawCtx, pts[i - 1], pts[i], opts, carry)
+    const dot = stampRawSegment(rawCtx, pts[0], pts[0], opts, 0)
+    expand(dot)
+    let prevMid = midpointPoint(pts[0], pts[1])
+    let res = stampRawSegment(rawCtx, pts[0], prevMid, opts, dot.carry)
+    let carry = res.carry
+    expand(res)
+    for (let i = 1; i < pts.length - 1; i++) {
+      const nextMid = midpointPoint(pts[i], pts[i + 1])
+      res = stampRawQuad(rawCtx, prevMid, pts[i], nextMid, opts, carry)
       carry = res.carry
       expand(res)
+      prevMid = nextMid
     }
+    res = stampRawSegment(rawCtx, prevMid, pts[pts.length - 1], opts, carry)
+    expand(res)
   }
 
   if (minX === Infinity) return

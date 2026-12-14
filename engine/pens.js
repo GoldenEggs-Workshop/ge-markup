@@ -63,6 +63,7 @@ export const PENS = [
     defaultOpacity: 1,
     renderKind: 'stroke',
     linecap: 'round',
+    linejoin: 'round',
     ignorePressure: true,
     options: (size) => ({
       size,
@@ -84,6 +85,8 @@ export const PENS = [
     blend: 'multiply',
     renderKind: 'stroke',
     linecap: 'butt',
+    linejoin: 'miter',
+    miterlimit: 2.2,
     ignorePressure: true,
     options: (size) => ({
       size,
