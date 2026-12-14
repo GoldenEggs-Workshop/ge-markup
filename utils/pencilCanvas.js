@@ -303,13 +303,15 @@ function stampChunk(ctx, dpr, x0, y0, x1, y1, pr0, pr1, t0, t1, az0, az1, opts, 
     sCtx.restore()
   }
 
-  // 3. Blit the textured velvety graphite chunk onto the main pencil canvas!
+  // 3. Blit the textured velvety graphite chunk onto the main pencil canvas (clamped to scratch bounds for Safari!)
   const chunkAlpha = isTilted
     ? baseOpacity * (0.34 + Math.pow(avgP, 0.9) * 0.62)
     : baseOpacity * (0.28 + Math.pow(avgP, 0.85) * 0.72)
 
+  const sw = Math.min(scratch.canvas.width, Math.max(1, Math.round(bw * dpr)))
+  const sh = Math.min(scratch.canvas.height, Math.max(1, Math.round(bh * dpr)))
   ctx.globalAlpha = clamp(chunkAlpha, 0.06, 1)
-  ctx.drawImage(scratch.canvas, 0, 0, Math.round(bw * dpr), Math.round(bh * dpr), ox, oy, bw, bh)
+  ctx.drawImage(scratch.canvas, 0, 0, sw, sh, ox, oy, sw / dpr, sh / dpr)
   ctx.globalAlpha = 1
   return nextCarry
 }

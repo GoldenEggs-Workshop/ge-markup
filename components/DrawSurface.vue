@@ -106,6 +106,9 @@ let hoverEraseId = null
 let hoverEraseRaf = 0
 let pointsBuf = []
 let activePointer = null
+let activePointerType = ''
+let lastActiveTs = 0
+let lastPenTs = 0
 let straight = null
 let realPressure = false
 let liveRaf = 0
@@ -156,9 +159,13 @@ function toBoard(clientX, clientY) {
 
 function ignoreEvent(e) {
   if (props.disabled) return true
-  if (e.pointerType === 'pen' && !sawPen.value) sawPen.value = true
-  // Palm rejection: once a stylus is detected, ignore accidental finger touches.
-  return e.pointerType === 'touch' && sawPen.value
+  if (e.pointerType === 'pen') {
+    lastPenTs = Date.now()
+    if (!sawPen.value) sawPen.value = true
+    return false
+  }
+  // Time-windowed palm rejection: ignore stray finger/palm touches while Apple Pencil is active or recently hovering.
+  return e.pointerType === 'touch' && Date.now() - lastPenTs < 2500
 }
 
 // Read stylus tilt (0..90 deg from vertical) & azimuth (radians) from BOTH Pointer Events Level 3
@@ -602,11 +609,24 @@ function onPointerEnter(e) {
 
 function onPointerDown(e) {
   if (ignoreEvent(e)) return
-  if (activePointer !== null) return
+  // Never let an orphaned/stale pointerId or resting palm lock out Apple Pencil on iPadOS Safari!
+  if (activePointer !== null && activePointer !== e.pointerId) {
+    if (e.pointerType === 'pen' || activePointerType === 'touch' || Date.now() - lastActiveTs > 450) {
+      endGesture()
+    } else {
+      return
+    }
+  }
   e.preventDefault()
+  if (typeof window !== 'undefined') {
+    const sel = window.getSelection?.()
+    if (sel && !sel.isCollapsed) sel.removeAllRanges()
+  }
   refreshMetric()
   emit('interact')
   activePointer = e.pointerId
+  activePointerType = e.pointerType || ''
+  lastActiveTs = Date.now()
   try {
     svgEl.value?.setPointerCapture(e.pointerId)
   } catch {}
@@ -659,6 +679,7 @@ function onPointerMove(e) {
   }
   emitCursorThrottled(x, y, e.buttons > 0)
   if (e.pointerId !== activePointer) return
+  lastActiveTs = Date.now()
 
   // High-refresh 120Hz/240Hz Apple Pencil & tablet sampling via getCoalescedEvents.
   const batch = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
@@ -732,8 +753,9 @@ function onPointerMove(e) {
 }
 
 function endGesture(e) {
-  if (e && e.pointerId !== activePointer) return
+  if (e && activePointer !== null && e.pointerId !== undefined && e.pointerId !== activePointer) return
   activePointer = null
+  activePointerType = ''
 
   if (erasingNow) {
     erasingNow = false
@@ -764,7 +786,22 @@ function onPointerLeave(e) {
   lastHoverAzimuth = null
   updateCursorDom(0, 0, false)
   setHoverEraseDom(null)
-  endGesture(e)
+  // On iPadOS, pointerleave can fire transiently during pointer capture — only end if no buttons are pressed.
+  if (!e || e.buttons === 0) endGesture(e)
+}
+
+// Critical iPadOS Safari defense: non-passive touchstart/touchmove preventDefault stops native text-selection
+// highlight ("Select All"), magnifying loupe, and Scribble from hijacking Apple Pencil strokes!
+function onTouchGuard(e) {
+  if (!props.disabled) e.preventDefault()
+}
+
+function onGlobalPointerEnd(e) {
+  if (activePointer !== null && e.pointerId === activePointer) endGesture(e)
+}
+
+function onWindowBlur() {
+  if (activePointer !== null) endGesture()
 }
 
 watch(
@@ -786,15 +823,31 @@ watch(
 
 onMounted(() => {
   redrawPencilCanvas()
+  const el = svgEl.value
+  if (el) {
+    el.addEventListener('touchstart', onTouchGuard, { passive: false })
+    el.addEventListener('touchmove', onTouchGuard, { passive: false })
+  }
   window.addEventListener('resize', invalidateMetric, { passive: true })
   window.addEventListener('scroll', invalidateMetric, { passive: true, capture: true })
+  window.addEventListener('pointerup', onGlobalPointerEnd, { passive: true })
+  window.addEventListener('pointercancel', onGlobalPointerEnd, { passive: true })
+  window.addEventListener('blur', onWindowBlur)
 })
 
 onBeforeUnmount(() => {
   clearLiveDom()
   clearEraseVisuals()
+  const el = svgEl.value
+  if (el) {
+    el.removeEventListener('touchstart', onTouchGuard)
+    el.removeEventListener('touchmove', onTouchGuard)
+  }
   window.removeEventListener('resize', invalidateMetric)
   window.removeEventListener('scroll', invalidateMetric, { capture: true })
+  window.removeEventListener('pointerup', onGlobalPointerEnd)
+  window.removeEventListener('pointercancel', onGlobalPointerEnd)
+  window.removeEventListener('blur', onWindowBlur)
 })
 
 // Vector SVG layers handle pen, fineliner, and highlighter (pencil renders on the dedicated Canvas 2D layer).
@@ -857,6 +910,7 @@ const wrapStyle = computed(() => {
         touchAction: disabled ? 'auto' : 'none',
         userSelect: disabled ? 'auto' : 'none',
         WebkitUserSelect: disabled ? 'auto' : 'none',
+        WebkitTouchCallout: disabled ? 'default' : 'none',
         cursor: disabled ? 'default' : showBrushCursor ? 'none' : 'crosshair',
       }"
       @pointerenter="onPointerEnter"
@@ -864,7 +918,9 @@ const wrapStyle = computed(() => {
       @pointermove="onPointerMove"
       @pointerup="endGesture"
       @pointercancel="endGesture"
+      @lostpointercapture="endGesture"
       @pointerleave="onPointerLeave"
+      @selectstart.prevent
       @contextmenu.prevent
     >
       <defs>
