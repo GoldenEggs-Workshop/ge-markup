@@ -1,0 +1,46 @@
+{
+  "name": "@goldeneggs/markup",
+  "version": "0.1.0",
+  "description": "Lightweight, pure Vue 3 collaborative annotation & markup overlay (freehand strokes, text notes, DOM anchors, peer cursors, SVG export)",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./index.js"
+    },
+    "./styles/markup.css": "./styles/markup.css",
+    "./engine": "./engine/index.js",
+    "./engine/*": "./engine/*",
+    "./utils/*": "./utils/*",
+    "./components/*": "./components/*"
+  },
+  "files": [
+    "index.js",
+    "engine/",
+    "utils/",
+    "components/",
+    "styles/",
+    "types/",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  },
+  "keywords": [
+    "vue3",
+    "annotation",
+    "markup",
+    "freehand",
+    "drawing",
+    "svg",
+    "goldeneggs"
+  ]
+}

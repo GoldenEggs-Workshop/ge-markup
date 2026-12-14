@@ -1,0 +1,11 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+The pure-JavaScript freehand stroke geometry engine (`engine/freehand.js`,
+`engine/pens.js`, `engine/geometry.js`, `engine/serialize.js`) is adapted from
+`drawesome` (MIT License).
+
+---
+drawesome
+Copyright (c) 2026 Benji Taylor
+License: MIT
+https://github.com/benjitaylor/drawesome

@@ -1,0 +1,96 @@
+// Serialize freehand strokes (and optional text notes) to standalone SVG markup.
+import { dotRadius, eraseLayers, polylinePath, strokePath } from './geometry.js'
+import { PEN_BY_ID } from './pens.js'
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function strokeMarkup(stroke) {
+  const preset = PEN_BY_ID[stroke.pen] || PEN_BY_ID.pen
+  const style = preset.blend === 'multiply' ? ' style="mix-blend-mode:multiply"' : ''
+  const paint = `fill="${esc(stroke.color || '#111111')}" fill-opacity="${stroke.opacity ?? 1}"${style}`
+  const d = strokePath(stroke.pen, stroke.size || 4, stroke.points, true, stroke.shape)
+  if (d) return `<path d="${d}" ${paint}/>`
+  if (stroke.points?.length) {
+    const [x, y] = stroke.points[0]
+    return `<circle cx="${x}" cy="${y}" r="${dotRadius(stroke.size || 4)}" ${paint}/>`
+  }
+  return ''
+}
+
+function backgroundMarkup(background, width, height) {
+  if (!background || background === 'transparent') return ''
+  return `<rect width="${width}" height="${height}" fill="${esc(background)}"/>`
+}
+
+function textMarkup(strokes, fallbackColor = '#111111') {
+  return strokes
+    .filter((s) => s?.pen === 'text' && typeof s.text === 'string' && s.text.trim() && s.points?.length)
+    .map((s) => {
+      const [x, y] = s.points[0]
+      const size = Math.max(12, Math.min(48, s.size || 15))
+      const fill = esc(s.color || fallbackColor)
+      const lines = String(s.text).split('\n')
+      const tspans = lines
+        .map((line, i) => `<tspan x="${x}" dy="${i === 0 ? size : Math.round(size * 1.45)}">${esc(line)}</tspan>`)
+        .join('')
+      return `<text x="${x}" y="${y}" fill="${fill}" font-size="${size}" font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-weight="500">${tspans}</text>`
+    })
+    .join('')
+}
+
+/**
+ * Convert strokes into a standalone SVG string.
+ * Supports both:
+ *   toSvg(strokes, width, height, background?)
+ *   toSvg(strokes, { w, h }, { background?, includeText?, fallbackTextColor? })
+ */
+export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
+  let width = 0
+  let height = 0
+  let background = 'transparent'
+  let includeText = false
+  let fallbackTextColor = '#111111'
+
+  if (widthOrBoard && typeof widthOrBoard === 'object') {
+    width = Number(widthOrBoard.w) || 0
+    height = Number(widthOrBoard.h) || 0
+    if (heightOrOpts && typeof heightOrOpts === 'object') {
+      background = heightOrOpts.background ?? 'transparent'
+      includeText = Boolean(heightOrOpts.includeText)
+      fallbackTextColor = heightOrOpts.fallbackTextColor || '#111111'
+    } else if (typeof heightOrOpts === 'string') {
+      background = heightOrOpts
+    }
+  } else {
+    width = Number(widthOrBoard) || 0
+    height = Number(heightOrOpts) || 0
+    background = maybeBackground ?? 'transparent'
+  }
+
+  const list = Array.isArray(strokes) ? strokes : []
+  const layers = eraseLayers(list)
+  const body = layers
+    .map((layer, i) => {
+      const ink = layer.ink.map((n) => strokeMarkup(list[n])).filter(Boolean).join('')
+      if (!ink) return ''
+      if (!layer.erasers.length) return ink
+      const id = `e${i}`
+      const cuts = layer.erasers
+        .map((n) => {
+          const s = list[n]
+          return `<path d="${polylinePath(s.points)}" stroke="#000" stroke-width="${s.size}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+        })
+        .join('')
+      return `<mask id="${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="#fff"/>${cuts}</mask><g mask="url(#${id})">${ink}</g>`
+    })
+    .join('')
+
+  const texts = includeText ? textMarkup(list, fallbackTextColor) : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${backgroundMarkup(background, width, height)}${body}${texts}</svg>`
+}

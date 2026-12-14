@@ -1,0 +1,111 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  buildHitEntry,
+  dotRadius,
+  eraseLayers,
+  PEN_BY_ID,
+  PENS,
+  pointHitsEntry,
+  rekeyStrokes,
+  strokePath,
+  toSvg,
+} from '../engine/index.js'
+import { adaptColorForTheme, adaptStrokeForTheme, colorOf, DARK_INK, LIGHT_INK } from '../utils/colors.js'
+import { clusters, inkCount, isTextStroke, layerColor } from '../utils/clusters.js'
+
+test('pen presets expose all 7 Chinese-named tools', () => {
+  assert.equal(PENS.length, 7)
+  assert.equal(PEN_BY_ID.pen.name, '签字笔')
+  assert.equal(PEN_BY_ID.highlighter.blend, 'multiply')
+})
+
+test('strokePath generates closed SVG polygon paths for points and single dots', () => {
+  const pathStr = strokePath('pen', 6, [
+    [10, 10, 0.5],
+    [40, 20, 0.6],
+    [80, 35, 0.5],
+  ])
+  assert.ok(pathStr.startsWith('M'))
+  assert.ok(pathStr.endsWith('Z'))
+
+  const dotPath = strokePath('fineliner', 4, [[15, 15, 0.5]])
+  assert.ok(dotPath.startsWith('M'))
+  assert.equal(dotRadius(6), 3)
+})
+
+test('eraseLayers partitions ink runs and attaches subsequent erasers only', () => {
+  const strokes = [
+    { id: 1, pen: 'pen', size: 6, color: '#111', opacity: 1, points: [[0, 0, 0.5], [20, 20, 0.5]] },
+    { id: 2, pen: 'pen', size: 20, color: '#000', opacity: 1, points: [[5, 5, 0.5], [15, 15, 0.5]], erase: true },
+    { id: 3, pen: 'marker', size: 12, color: '#e5484d', opacity: 1, points: [[30, 30, 0.5], [50, 50, 0.5]] },
+  ]
+  const layers = eraseLayers(strokes)
+  assert.equal(layers.length, 2)
+  assert.deepEqual(layers[0], { ink: [0], erasers: [1] })
+  assert.deepEqual(layers[1], { ink: [2], erasers: [] })
+
+  const svg1 = toSvg(strokes, 400, 300, '#ffffff')
+  assert.ok(svg1.includes('<mask id="e0"'))
+  assert.ok(svg1.includes('viewBox="0 0 400 300"'))
+
+  const svg2 = toSvg(
+    [
+      ...strokes,
+      { id: 4, pen: 'text', color: '#2563eb', size: 15, opacity: 1, points: [[50, 60, 0.5]], text: '你好<世界>' },
+    ],
+    { w: 400, h: 300 },
+    { background: 'transparent', includeText: true },
+  )
+  assert.ok(svg2.includes('viewBox="0 0 400 300"'))
+  assert.ok(svg2.includes('你好&lt;世界&gt;'))
+})
+
+test('theme adaptive ink inverts neutral colors only when adaptive is true', () => {
+  assert.equal(adaptColorForTheme(LIGHT_INK, 'dark', true), DARK_INK)
+  assert.equal(adaptColorForTheme(DARK_INK, 'light', true), LIGHT_INK)
+  assert.equal(adaptColorForTheme('#e5484d', 'dark', true), '#e5484d')
+  assert.equal(adaptColorForTheme(LIGHT_INK, 'dark', false), LIGHT_INK)
+
+  const st = { id: 1, pen: 'pen', color: LIGHT_INK, size: 4, opacity: 1, points: [[1, 1, 0.5]] }
+  assert.equal(adaptStrokeForTheme(st, 'dark', true).color, DARK_INK)
+})
+
+test('hit-testing, clustering, rekeying, and colorOf work deterministically', () => {
+  const stroke = { id: 1, pen: 'pen', color: '#2563eb', size: 6, opacity: 1, points: [[10, 10, 0.5], [100, 10, 0.5]] }
+  const entry = buildHitEntry(stroke, { name: '张三' }, 'k1')
+  assert.equal(pointHitsEntry(50, 12, entry), true)
+  assert.equal(pointHitsEntry(50, 60, entry), false)
+
+  const notes = [
+    stroke,
+    { id: 2, pen: 'text', color: '#111111', size: 15, opacity: 1, points: [[20, 200, 0.5]], text: '改这里' },
+  ]
+  assert.equal(isTextStroke(notes[1]), true)
+  assert.equal(inkCount(notes), 2)
+  assert.equal(layerColor({ open_id: 'u1', strokes: notes }), '#2563eb')
+  assert.equal(clusters(notes, 40).length, 2)
+  assert.deepEqual(rekeyStrokes(notes).map((s) => s.id), [-1, -2])
+
+  const c1 = colorOf('alice')
+  const c2 = colorOf('alice', [c1])
+  assert.notEqual(c1, c2)
+})
+
+test('package contains zero React imports and zero native browser pickers or dialogs', () => {
+  const root = path.resolve(import.meta.dirname, '..')
+  const dirs = ['engine', 'utils', 'components']
+  const bad = []
+  for (const d of dirs) {
+    for (const file of fs.readdirSync(path.join(root, d))) {
+      const full = path.join(root, d, file)
+      const src = fs.readFileSync(full, 'utf8')
+      if (/from\s+['"]react(?:-dom)?(?:\/[^'"]*)?['"]/.test(src)) bad.push(`${d}/${file}:react`)
+      if (/<select\b|type=["'](?:date|time|color)["']/i.test(src)) bad.push(`${d}/${file}:native-input`)
+      if (/(?<![.\w])(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(src)) bad.push(`${d}/${file}:native-dialog`)
+    }
+  }
+  assert.deepEqual(bad, [])
+})

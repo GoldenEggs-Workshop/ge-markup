@@ -1,0 +1,117 @@
+import type { DefineComponent, Plugin } from 'vue'
+
+export type PenId = 'pencil' | 'pen' | 'fineliner' | 'marker' | 'highlighter' | 'brush' | 'fountain'
+
+export type StrokePoint = [number, number, number]
+
+export interface StrokeAnchor {
+  id: string
+  rx: number
+  ry: number
+  aw: number
+  ah: number
+}
+
+export interface MarkupStroke {
+  id: number | string
+  pen: PenId | 'text'
+  color: string
+  size: number
+  opacity: number
+  points: StrokePoint[]
+  erase?: boolean
+  text?: string
+  shape?: {
+    simulatePressure?: boolean
+    taper?: number
+    nibAngle?: number
+  }
+  anchor?: StrokeAnchor
+}
+
+export interface BoardSize {
+  w: number
+  h: number
+}
+
+export interface MarkupLayer {
+  open_id: string
+  name?: string
+  avatar?: string
+  board?: BoardSize
+  strokes: MarkupStroke[]
+  updated_at?: string
+}
+
+export interface PeerCursor {
+  peerKey?: string
+  open_id?: string
+  name?: string
+  color?: string
+  x: number
+  y: number
+  board?: BoardSize
+}
+
+export interface PenPreset {
+  id: PenId
+  name: string
+  enName: string
+  key: string
+  defaultSize: number
+  defaultOpacity: number
+  defaultColor?: string
+  blend?: 'multiply'
+  options: (size: number) => Record<string, unknown>
+}
+
+export declare const PENS: PenPreset[]
+export declare const PEN_BY_ID: Record<PenId, PenPreset>
+export declare const NARROW_PEN_IDS: PenId[]
+export declare const LIGHT_INK: string
+export declare const DARK_INK: string
+export declare const PEOPLE_COLORS: string[]
+export declare const SITE_SWATCHES_LIGHT: string[]
+export declare const SITE_SWATCHES_DARK: string[]
+export declare const IMAGE_SWATCHES: string[]
+
+export declare function getStroke(raw: StrokePoint[], options?: Record<string, unknown>): number[][][]
+export declare function strokePath(pen: string, size: number, points: StrokePoint[], isComplete?: boolean, shape?: MarkupStroke['shape']): string
+export declare function dotRadius(size: number): number
+export declare function polylinePath(points: StrokePoint[]): string
+export declare function eraseLayers(strokes: MarkupStroke[]): Array<{ ink: number[]; erasers: number[] }>
+export declare function nextId(): number
+export declare function rekeyStrokes(strokes: MarkupStroke[]): MarkupStroke[]
+export declare function toSvg(
+  strokes: MarkupStroke[],
+  widthOrBoard: number | BoardSize,
+  heightOrOpts?: number | string | { background?: string; includeText?: boolean; fallbackTextColor?: string },
+  maybeBackground?: string,
+): string
+
+export declare function colorOf(openId?: string, taken?: string[]): string
+export declare function adaptColorForTheme(color: string, theme: 'light' | 'dark', adaptive?: boolean): string
+export declare function adaptStrokeForTheme(stroke: MarkupStroke, theme: 'light' | 'dark', adaptive?: boolean): MarkupStroke
+export declare function captureAnchor(point: StrokePoint, overlayEl: Element | null): StrokeAnchor | null
+export declare function resolveStrokePoints(
+  stroke: MarkupStroke,
+  layerBoard: BoardSize | undefined,
+  currentBoard: BoardSize | undefined,
+  overlayEl: Element | null,
+): MarkupStroke
+export declare function isTextStroke(s: MarkupStroke | null | undefined): boolean
+export declare function inkCount(strokes: MarkupStroke[] | null | undefined): number
+export declare function layerColor(layer: Pick<MarkupLayer, 'open_id' | 'strokes'>): string
+export declare function clusters(strokes: MarkupStroke[], gap?: number): Array<{ top: number; bottom: number; left: number; right: number; count: number }>
+export declare function formatShortTime(iso?: string, now?: number): string
+
+export declare const DrawSurface: DefineComponent<Record<string, any>>
+export declare const MarkupCanvas: DefineComponent<Record<string, any>>
+export declare const MarkupToolbar: DefineComponent<Record<string, any>>
+export declare const PeerCursors: DefineComponent<Record<string, any>>
+export declare const PenIcon: DefineComponent<Record<string, any>>
+export declare const StrokeAuthorPill: DefineComponent<Record<string, any>>
+export declare const TextNotesLayer: DefineComponent<Record<string, any>>
+
+export declare const GeMarkup: Plugin
+export default GeMarkup
