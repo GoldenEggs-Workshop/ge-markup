@@ -30,16 +30,36 @@ export function getSvgPathFromStroke(rings) {
 
 export function strokePath(pen, size, points, isComplete = true, shape = undefined) {
   const preset = PEN_BY_ID[pen] || PEN_BY_ID.pen
-  const realPressure = shape?.simulatePressure === false
+  const realPressure = !preset.ignorePressure && shape?.simulatePressure === false
   const opts = preset.options(size, { realPressure })
   const outline = getStroke(points, {
     ...opts,
-    ...(shape?.simulatePressure === undefined ? null : { simulatePressure: shape.simulatePressure }),
+    ...(preset.ignorePressure || shape?.simulatePressure === undefined
+      ? null
+      : { simulatePressure: shape.simulatePressure }),
     ...(shape?.taper === undefined ? null : { taperStart: shape.taper, taperEnd: shape.taper }),
     ...(shape?.nibAngle === undefined ? null : { nibAngle: shape.nibAngle }),
     last: isComplete,
   })
   return getSvgPathFromStroke(outline)
+}
+
+// Compute effective opacity for graphite pencil strokes based on average stylus pressure & tilt shading.
+export function pencilEffectiveOpacity(stroke) {
+  const base = stroke?.opacity ?? 0.85
+  if (!stroke || stroke.pen !== 'pencil' || !stroke.points?.length) return base
+  if (stroke.shape?.simulatePressure !== false) return base
+  let pSum = 0
+  let tSum = 0
+  for (let i = 0; i < stroke.points.length; i++) {
+    pSum += stroke.points[i][2] ?? 0.5
+    tSum += stroke.points[i][3] ?? 0
+  }
+  const avgP = pSum / stroke.points.length
+  const avgT = tSum / stroke.points.length
+  const pressureScale = 0.42 + Math.min(1, Math.max(0, avgP)) * 0.68
+  const tiltSoften = 1 - Math.min(1, Math.max(0, avgT)) * 0.36
+  return Math.max(0.18, Math.min(1, base * pressureScale * tiltSoften))
 }
 
 export function dotRadius(size) {
@@ -155,6 +175,57 @@ export function pointHitsEntry(bx, by, entry) {
   }
   for (let i = 0; i < pts.length - 1; i++) {
     if (distSqPointToSegment(bx, by, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) <= entry.radiusSq) {
+      return true
+    }
+  }
+  return false
+}
+
+function orient(ax, ay, bx, by, cx, cy) {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+export function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const o1 = orient(ax, ay, bx, by, cx, cy)
+  const o2 = orient(ax, ay, bx, by, dx, dy)
+  const o3 = orient(cx, cy, dx, dy, ax, ay)
+  const o4 = orient(cx, cy, dx, dy, bx, by)
+  if ((o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0)) return true
+  return false
+}
+
+// Exact whole-stroke hit test for Object Eraser: catches both direct touches and fast swipes across a stroke.
+export function strokeHitsSegment(stroke, ax, ay, bx, by, radius = 10) {
+  const pts = stroke?.points
+  if (!Array.isArray(pts) || !pts.length || stroke.erase || stroke.pen === 'text') return false
+  const pad = Math.max(4, radius) + (stroke.size || 4) * 0.5
+  const padSq = pad * pad
+
+  const segMinX = Math.min(ax, bx) - pad
+  const segMaxX = Math.max(ax, bx) + pad
+  const segMinY = Math.min(ay, by) - pad
+  const segMaxY = Math.max(ay, by) + pad
+
+  if (pts.length === 1) {
+    const [px, py] = pts[0]
+    if (px < segMinX || px > segMaxX || py < segMinY || py > segMaxY) return false
+    return distSqPointToSegment(px, py, ax, ay, bx, by) <= padSq
+  }
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const x0 = pts[i][0]
+    const y0 = pts[i][1]
+    const x1 = pts[i + 1][0]
+    const y1 = pts[i + 1][1]
+    if (Math.max(x0, x1) < segMinX || Math.min(x0, x1) > segMaxX) continue
+    if (Math.max(y0, y1) < segMinY || Math.min(y0, y1) > segMaxY) continue
+    if (segmentsIntersect(ax, ay, bx, by, x0, y0, x1, y1)) return true
+    if (
+      distSqPointToSegment(ax, ay, x0, y0, x1, y1) <= padSq ||
+      distSqPointToSegment(bx, by, x0, y0, x1, y1) <= padSq ||
+      distSqPointToSegment(x0, y0, ax, ay, bx, by) <= padSq ||
+      distSqPointToSegment(x1, y1, ax, ay, bx, by) <= padSq
+    ) {
       return true
     }
   }

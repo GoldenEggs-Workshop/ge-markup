@@ -1,4 +1,13 @@
-export { NARROW_PEN_IDS, PEN_BY_ID, PENS } from './pens.js'
+export {
+  ERASER_SIZES,
+  NARROW_PEN_IDS,
+  nearestPresetIndex,
+  OPACITY_PRESETS,
+  PEN_BY_ID,
+  PENS,
+  SIZE_LABELS,
+  stepPresetSize,
+} from './pens.js'
 export { getStroke } from './freehand.js'
 export {
   buildHitEntry,
@@ -7,10 +16,13 @@ export {
   eraseLayers,
   getSvgPathFromStroke,
   nextId,
+  pencilEffectiveOpacity,
   pointHitsEntry,
   polylinePath,
   rekeyStrokes,
   runPoints,
+  segmentsIntersect,
+  strokeHitsSegment,
   strokePath,
 } from './geometry.js'
 export { toSvg } from './serialize.js'

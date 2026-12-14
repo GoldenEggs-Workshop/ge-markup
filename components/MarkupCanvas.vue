@@ -3,10 +3,12 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   buildHitEntry,
   dotRadius,
+  ERASER_SIZES,
   NARROW_PEN_IDS,
   nextId,
   PEN_BY_ID,
   PENS,
+  stepPresetSize,
   strokePath,
 } from '../engine/index.js'
 import {
@@ -62,14 +64,16 @@ const tool = reactive({
   color: defaultInk,
   size: PEN_BY_ID.pen.defaultSize,
   opacity: PEN_BY_ID.pen.defaultOpacity,
-  eraserSize: 28,
+  eraserSize: ERASER_SIZES[1],
 })
 
 const inkColor = ref(defaultInk)
 const inks = reactive({})
 const textMode = ref(false)
 const draftNote = ref(null)
+const interactToken = ref(0)
 const tuned = {}
+let lastPen = 'pen'
 let customInkPicked = false
 let draftCommitted = false
 let lastCursorTs = 0
@@ -152,6 +156,7 @@ function selectTool(id) {
   }
   const preset = PEN_BY_ID[id]
   if (!preset) return
+  lastPen = id
   const last = tuned[id]
   tool.active = id
   tool.size = last?.size ?? preset.defaultSize
@@ -160,7 +165,8 @@ function selectTool(id) {
 }
 
 function patchTool(p) {
-  if (p.color && tool.active !== 'eraser') {
+  if (p.color) {
+    if (tool.active === 'eraser') selectTool(lastPen)
     customInkPicked = true
     if (PEN_BY_ID[tool.active]?.defaultColor) inks[tool.active] = p.color
     else inkColor.value = p.color
@@ -223,6 +229,15 @@ function onSurfaceCommit(stroke) {
   drawing.commit([...drawing.strokes.value, finalStroke])
   if (finalStroke.points?.length) {
     emit('stroke-commit', { board: props.board, stroke: finalStroke })
+  }
+}
+
+function onSurfaceErase(erasedIds) {
+  if (!Array.isArray(erasedIds) || !erasedIds.length) return
+  const drop = new Set(erasedIds)
+  const next = drawing.strokes.value.filter((s) => !s || !drop.has(s.id))
+  if (next.length !== drawing.strokes.value.length) {
+    drawing.commit(next)
   }
 }
 
@@ -450,10 +465,10 @@ function onKeydown(e) {
     e.preventDefault()
     const delta = k === ']' ? 1 : -1
     if (tool.active === 'eraser') {
-      tool.eraserSize = Math.max(8, Math.min(80, tool.eraserSize + delta * 4))
+      tool.eraserSize = stepPresetSize(ERASER_SIZES, tool.eraserSize, delta)
     } else {
-      const step = tool.size >= 16 ? 4 : tool.size >= 8 ? 2 : 1
-      tool.size = Math.max(1, Math.min(64, tool.size + delta * step))
+      const presets = PEN_BY_ID[tool.active]?.sizes || PEN_BY_ID.pen.sizes
+      tool.size = stepPresetSize(presets, tool.size, delta)
       tuned[tool.active] = { size: tool.size, opacity: tool.opacity }
     }
     return
@@ -510,9 +525,11 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
         :show-brush-cursor="!narrow && !textMode"
         :theme="theme"
         @commit="onSurfaceCommit"
+        @erase="onSurfaceErase"
         @live="onSurfaceLive"
         @cursor="onSurfaceCursor"
         @stylus="emit('stylus', $event)"
+        @interact="interactToken++"
       />
     </div>
 
@@ -576,6 +593,7 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
         :can-redo="drawing.canRedo.value"
         :has-strokes="drawing.strokes.value.length > 0"
         :show-clear="!narrow"
+        :interact-token="interactToken"
         @select="selectTool"
         @toggle-text="textMode = !textMode"
         @patch="patchTool"

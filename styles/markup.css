@@ -54,7 +54,13 @@
   --raised: #ffffff;
   --gauge-ink: rgba(0, 0, 0, 0.42);
 
-  /* 9-stop studio cylinder barrel & metal gradients */
+  /* 9-stop studio cylinder barrel, faceted pencil, & metal gradients */
+  --pfacet-1: #ece8e2;
+  --pfacet-2: #f8f6f2;
+  --pfacet-3: #fdfcfa;
+  --pfacet-4: #f8f5f1;
+  --pfacet-5: #ebe7e0;
+  --pfacet-6: #dad5cd;
   --studio-1: #dcd8d2;
   --studio-2: #f6f4f1;
   --studio-3: #ffffff;
@@ -97,6 +103,12 @@
   --raised: #e9e8e6;
   --gauge-ink: rgba(255, 255, 255, 0.56);
 
+  --pfacet-1: #32323a;
+  --pfacet-2: #3f3f48;
+  --pfacet-3: #45454e;
+  --pfacet-4: #414149;
+  --pfacet-5: #37373f;
+  --pfacet-6: #2b2b32;
   --studio-1: #202024;
   --studio-2: #45454e;
   --studio-3: #5a5a65;
@@ -116,13 +128,13 @@
   --tool-collar: #101013;
 }
 
-.gm-dock *,
-.gm-dock *::before,
-.gm-dock *::after {
+:where(.gm-dock) *,
+:where(.gm-dock) *::before,
+:where(.gm-dock) *::after {
   box-sizing: border-box;
 }
 
-.gm-dock button {
+:where(.gm-dock) :where(button) {
   margin: 0;
   padding: 0;
   border: 0;
@@ -134,7 +146,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.gm-dock button:disabled {
+:where(.gm-dock) :where(button:disabled) {
   cursor: not-allowed;
 }
 
@@ -198,6 +210,10 @@
   cursor: pointer;
 }
 
+.gm-morph-bar.is-collapsed[data-collapsed-hover] {
+  scale: 0.72;
+}
+
 .gm-morph-bar.is-vertical {
   width: 66px;
   height: auto;
@@ -209,6 +225,10 @@
   width: 66px;
   height: 66px;
   scale: 0.848;
+}
+
+.gm-morph-bar.is-vertical.is-collapsed[data-collapsed-hover] {
+  scale: 0.9;
 }
 
 .gm-morph-bar.is-vertical[data-side='left'] .gm-morph-clip,
@@ -227,7 +247,7 @@
   display: flex;
   align-items: flex-end;
   gap: 0.125rem;
-  padding: 0 1.75rem;
+  padding: 0 1.4rem;
   width: max-content;
   opacity: 0;
   filter: blur(8px);
@@ -345,23 +365,159 @@
   height: 22px;
   align-self: center;
   background: var(--gm-hairline);
-  margin: 0 0.55rem;
+  margin: 0 0.45rem;
 }
 
 .gm-tb-tool {
   position: relative;
   flex: none;
-  display: block;
+  display: flex;
+  justify-content: center;
   width: 34px;
   margin-bottom: -20px;
+  transform-origin: 50% 82%;
   transform: translateY(6px);
-  transition: transform 380ms var(--gm-ease-snappy), filter 380ms var(--gm-ease-snappy);
+  transition: transform 360ms var(--gm-ease-snappy), filter 360ms var(--gm-ease-snappy);
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.12));
 }
 
 .gm-tb-tool[data-active] {
   transform: translateY(-12px);
   filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.18));
+}
+
+.gm-tb-tool[data-active][data-hover='pen'] {
+  transform: translateY(-12px) rotate(var(--gm-hover-tilt, 0deg));
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.22));
+}
+
+/* Level-1 Inline Quick Color Dots */
+.gm-tb-qcolors {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  height: 100%;
+  padding: 0 0.2rem 0 0.1rem;
+  flex: none;
+}
+
+.gm-tb-qcolor {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+  transition: transform 200ms var(--gm-ease-snappy), box-shadow 200ms var(--gm-ease-smooth);
+}
+
+.gm-dock[data-theme='dark'] .gm-tb-qcolor {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.gm-tb-qcolor[data-active] {
+  transform: scale(1.06);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14), 0 0 0 2px var(--bar-from), 0 0 0 3.5px var(--gm-ink);
+}
+
+.gm-tb-qcolor[data-hover] {
+  transform: scale(1.18);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.2);
+}
+
+.gm-tb-qcolor[data-hover='pen'] {
+  transform: scale(1.22);
+}
+
+.gm-tb-qcolor[data-active][data-hover] {
+  transform: scale(1.16);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14), 0 0 0 2px var(--bar-from), 0 0 0 3.5px var(--gm-ink);
+}
+
+.gm-tb-qcolor:active {
+  transform: scale(0.92);
+}
+
+/* 5 Fixed Thickness Presets + 4 Discrete Opacity Chips */
+.gm-tb-sizes {
+  display: flex;
+  align-items: center;
+  gap: 0.26rem;
+  flex: none;
+}
+
+.gm-tb-size-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  transition: background-color 160ms var(--gm-ease-smooth), box-shadow 180ms var(--gm-ease-smooth), transform 180ms var(--gm-ease-snappy);
+}
+
+.gm-tb-size-btn[data-active] {
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1.5px var(--gm-ink);
+}
+
+.gm-tb-size-btn[data-hover]:not([data-active]) {
+  background: var(--sunk);
+  transform: scale(1.08);
+}
+
+.gm-tb-size-btn[data-hover='pen'] {
+  transform: scale(1.12);
+}
+
+.gm-tb-size-btn:active {
+  transform: scale(0.92);
+}
+
+.gm-tb-size-dot {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.2);
+  transition: width 200ms var(--gm-ease-smooth), height 200ms var(--gm-ease-smooth), background-color 200ms var(--gm-ease-smooth);
+}
+
+.gm-dock[data-theme='dark'] .gm-tb-size-dot {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28);
+}
+
+.gm-tb-alphas {
+  display: flex;
+  align-items: center;
+  gap: 0.24rem;
+  flex: none;
+}
+
+.gm-tb-alpha-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--gm-ink-soft);
+  transition: background-color 160ms var(--gm-ease-smooth), color 160ms var(--gm-ease-smooth), transform 180ms var(--gm-ease-snappy);
+}
+
+.gm-tb-alpha-btn[data-active] {
+  background: var(--gm-ink);
+  color: var(--bar-from);
+}
+
+.gm-tb-alpha-btn[data-hover]:not([data-active]) {
+  background: var(--sunk);
+  color: var(--gm-ink);
+  transform: scale(1.06);
+}
+
+.gm-tb-alpha-btn:active {
+  transform: scale(0.94);
 }
 
 .gm-tb-wheel {
@@ -494,9 +650,14 @@
   display: block;
   pointer-events: none;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.16));
+  transition: transform 280ms var(--gm-ease-snappy);
 }
 
-/* Trash lid hover micro-interaction */
+.gm-morph-bar.is-collapsed[data-collapsed-hover] .gm-tb-peek {
+  transform: translateY(-2px);
+}
+
+/* Trash lid hover micro-interaction (driven by [data-hover] so Apple Pencil Hover works & touch never sticks) */
 .gm-trash-icon {
   overflow: visible;
 }
@@ -505,11 +666,38 @@
   transform-box: view-box;
   transition: transform 360ms var(--gm-ease-snappy);
 }
-button:hover:not(:disabled) .gm-trash-lid {
+.gm-tb-round[data-hover]:not(:disabled) .gm-trash-lid {
   transform: rotate(-24deg) translate(0.6px, -1.1px);
 }
-button:active:not(:disabled) .gm-trash-lid {
+.gm-tb-round:active:not(:disabled) .gm-trash-lid {
   transform: rotate(-12deg) translate(0.3px, -0.5px);
+}
+
+/* Pointer-driven Hover States (supports iPadOS Apple Pencil Hover + Desktop Mouse; never sticks on touch) */
+.gm-tb-round[data-hover]:not(:disabled):not([data-active]) {
+  background: var(--sunk);
+  color: var(--gm-ink);
+}
+.gm-tb-round[data-hover='pen']:not(:disabled):not([data-active]) {
+  transform: scale(1.06);
+}
+.gm-tb-round[data-tone='danger'][data-hover]:not(:disabled) {
+  background: color-mix(in srgb, var(--gm-red) 12%, transparent);
+  color: var(--gm-red);
+}
+.gm-tb-tool:not([data-active])[data-hover] {
+  transform: translateY(-3px) rotate(var(--gm-hover-tilt, 0deg));
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.16));
+}
+.gm-tb-chip[data-hover] {
+  transform: scale(1.12);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.18);
+}
+.gm-tb-chip[data-hover='pen'] {
+  transform: scale(1.16);
+}
+.gm-tb-custom[data-hover] {
+  transform: scale(1.14);
 }
 
 /* Vertical rail adaptations for narrow viewports */
@@ -519,13 +707,17 @@ button:active:not(:disabled) .gm-trash-lid {
   left: 50%;
   transform: translate(-50%, -50%) rotate(90deg) translateY(21%);
 }
+.gm-tb-vertical.is-collapsed[data-collapsed-hover] .gm-tb-peek {
+  transform: translate(-50%, -50%) rotate(90deg) translateY(15%);
+}
 .gm-tb-vertical .gm-tb-peek svg {
   width: 33px;
   height: auto;
 }
 .gm-tb-vertical .gm-tb-tool,
-.gm-tb-vertical .gm-tb-tool:hover,
-.gm-tb-vertical .gm-tb-tool[data-active] {
+.gm-tb-vertical .gm-tb-tool:not([data-active])[data-hover],
+.gm-tb-vertical .gm-tb-tool[data-active],
+.gm-tb-vertical .gm-tb-tool[data-active][data-hover='pen'] {
   filter: none;
   width: 34px;
   height: 34px;
@@ -538,11 +730,15 @@ button:active:not(:disabled) .gm-trash-lid {
 }
 .gm-tb-vertical .gm-tb-tool svg {
   transform-origin: center;
-  transition: transform 380ms var(--gm-ease-snappy), filter 380ms var(--gm-ease-snappy);
+  transition: transform 360ms var(--gm-ease-snappy), filter 360ms var(--gm-ease-snappy);
 }
 .gm-tb-left .gm-tb-tool svg {
   transform: rotate(90deg) translateY(30px);
   filter: drop-shadow(1px 0 1px rgba(0, 0, 0, 0.12));
+}
+.gm-tb-left .gm-tb-tool:not([data-active])[data-hover] svg {
+  transform: rotate(90deg) translateY(23px);
+  filter: drop-shadow(2px 0 4px rgba(0, 0, 0, 0.16));
 }
 .gm-tb-left .gm-tb-tool[data-active] svg {
   transform: rotate(90deg) translateY(14px);
@@ -557,33 +753,11 @@ button:active:not(:disabled) .gm-trash-lid {
   height: auto;
 }
 .gm-tb-vertical .gm-tb-row,
-.gm-tb-vertical .gm-tb-swatches {
+.gm-tb-vertical .gm-tb-swatches,
+.gm-tb-vertical .gm-tb-sizes {
   flex-direction: column;
   height: auto;
-  gap: 0.45rem;
-}
-
-@media (hover: hover) {
-  .gm-tb-round:hover:not(:disabled):not([data-active]) {
-    background: var(--sunk);
-    color: var(--gm-ink);
-  }
-  .gm-tb-round[data-tone='danger']:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--gm-red) 12%, transparent);
-    color: var(--gm-red);
-  }
-  .gm-tb-tool:not([data-active]):hover {
-    transform: translateY(-1px);
-  }
-  .gm-tb-left .gm-tb-tool:not([data-active]):hover svg {
-    transform: rotate(90deg) translateY(25px);
-  }
-  .gm-tb-chip:hover {
-    transform: scale(1.1);
-  }
-  .gm-tb-custom:hover {
-    transform: scale(1.14);
-  }
+  gap: 0.4rem;
 }
 
 /* ---------- Custom Tactile BarSlider ---------- */
@@ -672,9 +846,34 @@ button:active:not(:disabled) .gm-trash-lid {
   transition: transform 160ms var(--gm-ease-smooth);
 }
 
-.gm-slider-track:hover .gm-slider-knob,
+.gm-slider-track[data-hover] .gm-slider-knob,
 .gm-slider-track[data-dragging] .gm-slider-knob {
   transform: scale(1.14);
+}
+
+.gm-slider-track[data-hover='pen'] .gm-slider-knob {
+  transform: scale(1.2);
+}
+
+.gm-slider-hover-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--gm-ink-soft);
+  opacity: 0.55;
+  translate: -50% 0;
+  pointer-events: none;
+}
+
+.gm-slider-track.is-vertical .gm-slider-hover-mark {
+  top: auto;
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 2px;
+  translate: 0 50%;
 }
 
 .gm-slider-field.is-vertical {

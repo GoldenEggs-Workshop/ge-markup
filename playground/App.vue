@@ -9,15 +9,19 @@ const twoCol = ref(false)
 const showPeerDemo = ref(true)
 const showCollaborator = ref(true)
 const narrow = ref(typeof window !== 'undefined' ? window.innerWidth < 720 : false)
-const stylusPressure = ref(null)
+const stylusInfo = ref(null) // { pressure, tilt }
 let stylusTimer = null
 const toastMsg = ref('')
 let toastTimer = null
 
 function onStylus(info) {
-  stylusPressure.value = Math.round((info?.pressure || 0) * 100)
+  stylusInfo.value = {
+    pressure: Math.round((info?.pressure || 0) * 100),
+    tilt: Math.round(info?.tilt || 0),
+    hovering: Boolean(info?.hovering),
+  }
   clearTimeout(stylusTimer)
-  stylusTimer = setTimeout(() => (stylusPressure.value = null), 2000)
+  stylusTimer = setTimeout(() => (stylusInfo.value = null), 2000)
 }
 
 function showToast(msg) {
@@ -284,17 +288,17 @@ onBeforeUnmount(() => {
 const cards = [
   { id: 'card-1', title: '金蛋科研平台 · rdboard', tag: '架构定稿', tone: 'ok', pct: 85, owner: '陈架构', desc: '纯 Vue 3 + Vite 8 统一承载独立游戏 6 阶段研发与通用项目协作，直连共享 GameDash。' },
   { id: 'card-2', title: '小游戏平台 · minigamedash', tag: '去 React 完成', tone: 'ok', pct: 100, owner: '林小蛋', desc: '全量接入 @goldeneggs/ui 与 @goldeneggs/markup，批注包体直降 87%（-354 KB）。' },
-  { id: 'card-3', title: '统一批注引擎 · ge-markup', tag: 'v0.1.0 体验中', tone: 'warn', pct: 92, owner: 'YongHuM1ng', desc: '零 React、零外部字体依赖，支持 7 种手绘笔具、文字标记、DOM 锚点跟随与 SVG 导出。' },
+  { id: 'card-3', title: '统一批注引擎 · ge-markup', tag: 'v0.2.1 体验中', tone: 'warn', pct: 96, owner: 'YongHuM1ng', desc: '零 React、Studio 变形胶囊、4 种手绘笔具（压感/倾斜/等宽/荧光）、碰线整条擦除、一级快捷色与 5 档固定粗细，原生适配 Apple Pencil 悬停。' },
 ]
 </script>
 
 <template>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge">ge-markup v0.2.0</span>
+      <span class="brand-badge">ge-markup v0.2.1</span>
       <div>
         <div class="brand-title">@goldeneggs/markup 交互演示</div>
-        <div class="brand-sub">纯 Vue 3 · Studio 变形胶囊 · 立体笔具 · 真实压感支持</div>
+        <div class="brand-sub">纯 Vue 3 · Studio 胶囊 · 4 种笔具 · 碰线整条擦除 · 一级常用色 · 5 档粗细 · Apple Pencil 悬停</div>
       </div>
     </div>
 
@@ -329,16 +333,17 @@ const cards = [
     <div class="hint-bar">
       <div>
         <strong>直接用鼠标 / 压感笔在下方区域作画</strong> · 当前共 <strong>{{ totalInkCount }}</strong> 条批注
-        <span v-if="stylusPressure !== null" style="margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(34,197,94,0.14); color: #15803d; font-weight: 600">
-          压感笔接入 · 笔压 {{ stylusPressure }}%
+        <span v-if="stylusInfo" style="margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(34,197,94,0.14); color: #15803d; font-weight: 600">
+          {{ stylusInfo.hovering ? `Apple Pencil 悬停 · 倾斜 ${stylusInfo.tilt}°` : `压感笔落笔 · 笔压 ${stylusInfo.pressure}% · 倾斜 ${stylusInfo.tilt}°` }}
         </span>
       </div>
       <div class="hint-keys">
-        <span><kbd>P</kbd> 画笔</span>
+        <span><kbd>C</kbd> 铅笔</span>
+        <span><kbd>P</kbd> 普通笔</span>
+        <span><kbd>F</kbd> 针管笔</span>
         <span><kbd>H</kbd> 荧光笔</span>
-        <span><kbd>E</kbd> 橡皮</span>
+        <span><kbd>E</kbd> 整条擦除</span>
         <span><kbd>T</kbd> 文字</span>
-        <span><kbd>[</kbd><kbd>]</kbd> 粗细</span>
         <span><kbd>Shift</kbd> 直线</span>
         <span><kbd>⌘Z</kbd> 撤销</span>
       </div>
@@ -412,7 +417,7 @@ const cards = [
         <ul>
           <li><strong>零 React 依赖</strong>：仅 peer 依赖 Vue 3.5+，核心 chunk 仅 50 KB（17 KB gzip），削减 87%；</li>
           <li><strong>100% 数据兼容</strong>：保留 MIT 协议纯 JS 手绘几何算法，数据库中已存历史笔迹无缝渲染；</li>
-          <li><strong>原生中文工具栏</strong>：7 种笔具、橡皮擦、文字标记、色板、粗细、透明度、撤销/重做全中文零补丁。</li>
+          <li><strong>原生中文工具栏</strong>：4 种笔具、碰线整条擦除、一级常用色、5 档固定粗细、文字标记，并原生适配 Apple Pencil 悬停反馈。</li>
         </ul>
 
         <h3>3. 验收要点</h3>
@@ -441,6 +446,7 @@ const cards = [
           :clear-token="clearTokens.doc"
           @change="onChange"
           @update:editing="editing = $event"
+          @stylus="onStylus"
         />
       </div>
 
@@ -466,7 +472,7 @@ const cards = [
     <section v-else ref="boardHostEl" class="freeboard-stage">
       <div v-if="!inkCount(myStrokes.board)" class="freeboard-watermark">
         <strong>自由手绘画板</strong>
-        <span>画笔（支持 Apple Pencil / 数位板真实压感）· 荧光笔（正片叠底不遮字）· 橡皮擦遮罩 · 按住 Shift 拉 45° 直线</span>
+        <span>铅笔（石墨纹理 + 压感 + 倾斜扫面）· 普通笔（压感）· 针管笔（恒定等宽）· 荧光笔（正片叠底）· 橡皮碰线整条擦除 · 再次点击选中笔切换 5 档粗细</span>
       </div>
 
       <MarkupCanvas

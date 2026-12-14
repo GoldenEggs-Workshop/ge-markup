@@ -1,6 +1,16 @@
 <script setup>
 import { computed, ref, shallowRef } from 'vue'
-import { dotRadius, eraseLayers, nextId, PEN_BY_ID, polylinePath, runPoints, strokePath } from '../engine/index.js'
+import {
+  dotRadius,
+  eraseLayers,
+  nextId,
+  PEN_BY_ID,
+  pencilEffectiveOpacity,
+  polylinePath,
+  runPoints,
+  strokeHitsSegment,
+  strokePath,
+} from '../engine/index.js'
 import { isPaleHex } from '../utils/colors.js'
 
 const props = defineProps({
@@ -16,22 +26,27 @@ const props = defineProps({
   theme: { type: String, default: 'light' },
 })
 
-const emit = defineEmits(['commit', 'live', 'cursor', 'stylus'])
+const emit = defineEmits(['commit', 'erase', 'live', 'cursor', 'stylus', 'interact'])
 
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
 const svgEl = ref(null)
 const current = shallowRef([])
+const erasingIds = shallowRef(new Set())
 const hover = ref(null)
 const lastHover = ref(null)
+const sawPen = ref(false)
+const hoverTilt = ref(0)
 
 let drawingNow = false
+let erasingNow = false
+let lastErasePt = null
 let pointsBuf = []
 let activePointer = null
-let sawPen = false
 let straight = null
 let realPressure = false
 let lastLiveTs = 0
 let lastCursorTs = 0
+let lastStylusTs = 0
 
 function toBoard(clientX, clientY) {
   const el = svgEl.value
@@ -48,40 +63,48 @@ function toBoard(clientX, clientY) {
 
 function ignoreEvent(e) {
   if (props.disabled) return true
-  if (e.pointerType === 'pen') sawPen = true
-  // Palm rejection: once a stylus is detected, ignore accidental finger touch events.
-  return e.pointerType === 'touch' && sawPen
+  if (e.pointerType === 'pen') sawPen.value = true
+  // Palm rejection: once a stylus is detected, ignore accidental finger touches.
+  return e.pointerType === 'touch' && sawPen.value
 }
 
-function detectStylusPressure(e) {
-  if (e.pointerType !== 'pen') return false
-  if (typeof e.pressure === 'number' && e.pressure > 0 && e.pressure !== 0.5) {
-    realPressure = true
-    return true
+// Compute normalized stylus tilt (0 = upright <= 18 deg, 1 = laid flat >= 66 deg for pencil shading).
+function extractStylus(e) {
+  if (e.pointerType !== 'pen') {
+    return { isPen: false, hasRealPressure: false, pressure: 0.5, tilt: 0, tiltDeg: 0 }
   }
-  return realPressure
+  const hasPressureVal = typeof e.pressure === 'number' && e.pressure > 0
+  const rawP = hasPressureVal ? e.pressure : 0.5
+  const hasRealPressure = e.buttons > 0 && hasPressureVal && rawP !== 0.5
+  const tiltDeg = Math.hypot(e.tiltX || 0, e.tiltY || 0)
+  const tilt = tiltDeg > 18 ? Math.min(1, Math.round(((tiltDeg - 18) / 48) * 100) / 100) : 0
+  return { isPen: true, hasRealPressure, pressure: rawP, tilt, tiltDeg: Math.round(tiltDeg) }
+}
+
+function emitStylusThrottled(info) {
+  const now = Date.now()
+  if (now - lastStylusTs < 40) return
+  lastStylusTs = now
+  emit('stylus', info)
+}
+
+function makePoint(x, y, stylus) {
+  return stylus.tilt > 0 ? [x, y, stylus.pressure, stylus.tilt] : [x, y, stylus.pressure]
 }
 
 function buildStroke(pts, id = nextId()) {
-  if (props.tool.kind === 'eraser') {
-    return {
-      id,
-      pen: 'pen',
-      color: '#000',
-      size: props.tool.size || 28,
-      opacity: 1,
-      points: pts,
-      erase: true,
-    }
-  }
+  const preset = PEN_BY_ID[props.tool.pen] || PEN_BY_ID.pen
   return {
     id,
-    pen: props.tool.pen || 'pen',
+    pen: preset.id,
     color: props.tool.color || '#111111',
-    size: props.tool.size || 5,
-    opacity: props.tool.opacity ?? 1,
+    size: props.tool.size || preset.defaultSize,
+    opacity: props.tool.opacity ?? preset.defaultOpacity,
     points: pts,
-    shape: { ...(props.tool.shape || {}), simulatePressure: !realPressure },
+    shape: {
+      ...(props.tool.shape || {}),
+      simulatePressure: preset.ignorePressure ? false : !realPressure,
+    },
   }
 }
 
@@ -104,23 +127,49 @@ function emitCursorThrottled(x, y, active) {
   })
 }
 
+// Whole-stroke object eraser: sweeps segment (ax, ay) -> (bx, by) and marks touched strokes for deletion.
+function sweepErase(ax, ay, bx, by) {
+  const radius = Math.max(6, (props.tool.size || 20) / 2)
+  const list = Array.isArray(props.strokes) ? props.strokes : []
+  let added = false
+  const next = new Set(erasingIds.value)
+  for (let i = 0; i < list.length; i++) {
+    const st = list[i]
+    if (!st || st.erase || st.pen === 'text' || next.has(st.id)) continue
+    if (strokeHitsSegment(st, ax, ay, bx, by, radius)) {
+      next.add(st.id)
+      added = true
+    }
+  }
+  if (added) erasingIds.value = next
+}
+
 function onPointerDown(e) {
   if (ignoreEvent(e)) return
   if (activePointer !== null) return
   e.preventDefault()
+  emit('interact')
   activePointer = e.pointerId
   try {
     svgEl.value?.setPointerCapture(e.pointerId)
   } catch {}
   const { x, y } = toBoard(e.clientX, e.clientY)
+
+  if (props.tool.kind === 'eraser') {
+    erasingNow = true
+    lastErasePt = { x, y }
+    erasingIds.value = new Set()
+    sweepErase(x, y, x, y)
+    return
+  }
+
   drawingNow = true
   straight = null
   realPressure = false
-  if (detectStylusPressure(e)) {
-    emit('stylus', { pressure: e.pressure, tiltX: e.tiltX || 0, tiltY: e.tiltY || 0 })
-  }
-  const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5
-  const p = [x, y, pressure]
+  const stylus = extractStylus(e)
+  if (stylus.hasRealPressure) realPressure = true
+  if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
+  const p = makePoint(x, y, stylus)
   pointsBuf = [p]
   current.value = [p]
   emitLiveThrottled(pointsBuf)
@@ -132,27 +181,47 @@ function onPointerMove(e) {
   if (e.pointerType !== 'touch') {
     hover.value = { x, y }
     lastHover.value = { x, y }
+    if (e.pointerType === 'pen') {
+      const hoverStylus = extractStylus(e)
+      hoverTilt.value = hoverStylus.tilt
+      if (e.buttons === 0) {
+        emitStylusThrottled({ pressure: 0, tilt: hoverStylus.tiltDeg, hovering: true })
+      }
+    } else if (hoverTilt.value !== 0) {
+      hoverTilt.value = 0
+    }
   }
   emitCursorThrottled(x, y, e.buttons > 0)
-  if (!drawingNow || e.pointerId !== activePointer) return
+  if (e.pointerId !== activePointer) return
 
-  // Use getCoalescedEvents for 120Hz/240Hz Apple Pencil & graphics tablet fidelity.
+  // High-refresh 120Hz/240Hz Apple Pencil & tablet sampling via getCoalescedEvents.
   const batch = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
   const samples = batch.length ? batch : [e]
 
+  if (erasingNow) {
+    for (const ev of samples) {
+      const pt = toBoard(ev.clientX, ev.clientY)
+      const prev = lastErasePt || pt
+      sweepErase(prev.x, prev.y, pt.x, pt.y)
+      lastErasePt = pt
+    }
+    return
+  }
+
+  if (!drawingNow) return
+
   let changed = false
   for (const ev of samples) {
-    if (detectStylusPressure(ev)) {
-      emit('stylus', { pressure: ev.pressure, tiltX: ev.tiltX || 0, tiltY: ev.tiltY || 0 })
-    }
+    const stylus = extractStylus(ev)
+    if (stylus.hasRealPressure) realPressure = true
+    if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
     const pt = toBoard(ev.clientX, ev.clientY)
-    const pressure = ev.pointerType === 'pen' && ev.pressure > 0 ? ev.pressure : 0.5
     const pts = pointsBuf
 
     if (e.shiftKey) {
       if (!straight) {
         straight = {
-          anchor: pts[pts.length - 1] ?? [pt.x, pt.y, pressure],
+          anchor: pts[pts.length - 1] ?? makePoint(pt.x, pt.y, stylus),
           heading: null,
           settled: pts,
         }
@@ -166,8 +235,12 @@ function onPointerMove(e) {
       const cos = Math.cos(straight.heading)
       const sin = Math.sin(straight.heading)
       const along = dx * cos + dy * sin
-      const tip = [straight.anchor[0] + cos * along, straight.anchor[1] + sin * along, pressure]
-      pointsBuf = [...straight.settled, ...runPoints(straight.anchor, tip, pressure)]
+      const tip = [straight.anchor[0] + cos * along, straight.anchor[1] + sin * along, stylus.pressure]
+      const run = runPoints(straight.anchor, tip, stylus.pressure)
+      pointsBuf = [
+        ...straight.settled,
+        ...(stylus.tilt > 0 ? run.map(([rx, ry, rp]) => [rx, ry, rp, stylus.tilt]) : run),
+      ]
       changed = true
       continue
     }
@@ -176,7 +249,7 @@ function onPointerMove(e) {
     const last = pts[pts.length - 1]
     const minDist = realPressure ? 0.8 : 1.1
     if (last && Math.hypot(pt.x - last[0], pt.y - last[1]) < minDist) continue
-    pointsBuf = [...pts, [pt.x, pt.y, pressure]]
+    pointsBuf = [...pts, makePoint(pt.x, pt.y, stylus)]
     changed = true
   }
 
@@ -189,6 +262,16 @@ function onPointerMove(e) {
 function endGesture(e) {
   if (e && e.pointerId !== activePointer) return
   activePointer = null
+
+  if (erasingNow) {
+    erasingNow = false
+    lastErasePt = null
+    const ids = [...erasingIds.value]
+    erasingIds.value = new Set()
+    if (ids.length) emit('erase', ids)
+    return
+  }
+
   if (!drawingNow) return
   drawingNow = false
   straight = null
@@ -201,11 +284,37 @@ function endGesture(e) {
 
 function onPointerLeave(e) {
   hover.value = null
+  hoverTilt.value = 0
   endGesture(e)
 }
 
+const overBoard = computed(() => {
+  const h = hover.value
+  return !!h && h.x >= 0 && h.y >= 0 && h.x <= props.board.w && h.y <= props.board.h
+})
+
+// Preview which whole stroke will be erased when Apple Pencil or mouse hovers over it in eraser mode.
+const hoverEraseIds = computed(() => {
+  if (props.disabled || props.tool.kind !== 'eraser' || !overBoard.value || erasingIds.value.size) return null
+  const h = hover.value
+  const radius = Math.max(6, (props.tool.size || 18) / 2)
+  const list = Array.isArray(props.strokes) ? props.strokes : []
+  let hits = null
+  for (let i = 0; i < list.length; i++) {
+    const st = list[i]
+    if (!st || st.erase || st.pen === 'text') continue
+    if (strokeHitsSegment(st, h.x, h.y, h.x, h.y, radius)) {
+      if (!hits) hits = new Set()
+      hits.add(st.id)
+    }
+  }
+  return hits
+})
+
 const renderedLayers = computed(() => {
   const all = Array.isArray(props.strokes) ? props.strokes : []
+  const fading = erasingIds.value
+  const hoverFade = hoverEraseIds.value
   return eraseLayers(all).map((layer) => ({
     erasers: layer.erasers.map((i) => ({
       d: polylinePath(all[i].points),
@@ -214,44 +323,47 @@ const renderedLayers = computed(() => {
     ink: layer.ink.map((i) => {
       const st = all[i]
       const preset = PEN_BY_ID[st.pen] || PEN_BY_ID.pen
+      const isGraphite = preset.texture === 'graphite'
+      const baseOpacity = isGraphite ? pencilEffectiveOpacity(st) : (st.opacity ?? 1)
+      const opacity = fading.has(st.id)
+        ? Math.min(0.16, baseOpacity * 0.22)
+        : hoverFade?.has(st.id)
+          ? baseOpacity * 0.45
+          : baseOpacity
       return {
         id: st.id ?? i,
         d: strokePath(st.pen, st.size || 4, st.points, true, st.shape),
         color: st.color || '#111111',
-        opacity: st.opacity ?? 1,
+        opacity,
         blend: preset.blend === 'multiply',
+        graphite: isGraphite,
         dot: st.points?.length ? { x: st.points[0][0], y: st.points[0][1], r: dotRadius(st.size || 4) } : null,
       }
     }),
   }))
 })
 
-const liveEraserCut = computed(() => {
-  if (props.tool.kind !== 'eraser' || !current.value.length) return null
-  return { d: polylinePath(current.value), width: props.tool.size || 28 }
-})
-
 const livePenPath = computed(() => {
   if (props.tool.kind !== 'pen' || !current.value.length) return null
-  const penId = props.tool.pen || 'pen'
-  const size = props.tool.size || 5
-  const d = strokePath(penId, size, current.value, false, {
+  const preset = PEN_BY_ID[props.tool.pen] || PEN_BY_ID.pen
+  const size = props.tool.size || preset.defaultSize
+  const shape = {
     ...(props.tool.shape || {}),
-    simulatePressure: !realPressure,
-  })
-  const preset = PEN_BY_ID[penId] || PEN_BY_ID.pen
+    simulatePressure: preset.ignorePressure ? false : !realPressure,
+  }
+  const d = strokePath(preset.id, size, current.value, false, shape)
+  const isGraphite = preset.texture === 'graphite'
+  const tempStroke = isGraphite
+    ? { pen: 'pencil', opacity: props.tool.opacity ?? preset.defaultOpacity, points: current.value, shape }
+    : null
   return {
     d,
     dot: !d && current.value.length ? { x: current.value[0][0], y: current.value[0][1], r: dotRadius(size) } : null,
     color: props.tool.color || '#111111',
-    opacity: props.tool.opacity ?? 1,
+    opacity: isGraphite ? pencilEffectiveOpacity(tempStroke) : (props.tool.opacity ?? 1),
     blend: preset.blend === 'multiply',
+    graphite: isGraphite,
   }
-})
-
-const overBoard = computed(() => {
-  const h = hover.value
-  return !!h && h.x >= 0 && h.y >= 0 && h.x <= props.board.w && h.y <= props.board.h
 })
 
 const cursorOnDark = computed(() => {
@@ -261,7 +373,15 @@ const cursorOnDark = computed(() => {
   return props.theme === 'dark'
 })
 
-const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
+const cursorRadius = computed(() => {
+  let base = (props.tool.size || 5) / 2
+  if (props.tool.kind === 'pen' && props.tool.pen === 'pencil' && hoverTilt.value > 0) {
+    base *= 1 + hoverTilt.value * (PEN_BY_ID.pencil.tiltSpread || 0)
+  }
+  return Math.max(base, 3.5)
+})
+
+const cursorEnabled = computed(() => !props.disabled && (props.showBrushCursor || sawPen.value))
 </script>
 
 <template>
@@ -286,11 +406,21 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
     @contextmenu.prevent
   >
     <defs>
+      <!-- Realistic paper-tooth graphite texture filter for pencil strokes -->
+      <filter :id="`gr-${uid}`" x="-4%" y="-4%" width="108%" height="108%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="noise" />
+        <feComponentTransfer in="noise" result="grain">
+          <feFuncA type="discrete" tableValues="0.24 0.54 0.84 1 1" />
+        </feComponentTransfer>
+        <feComposite in="SourceGraphic" in2="grain" operator="in" />
+      </filter>
+
       <pattern v-if="background === 'checker'" :id="`c-${uid}`" width="16" height="16" patternUnits="userSpaceOnUse">
         <rect width="16" height="16" fill="#fff" />
         <rect width="8" height="8" fill="#ececec" />
         <rect x="8" y="8" width="8" height="8" fill="#ececec" />
       </pattern>
+
       <clipPath :id="`b-${uid}`">
         <rect x="0" y="0" :width="board.w" :height="board.h" />
       </clipPath>
@@ -307,14 +437,8 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
       />
       <g :clip-path="`url(#b-${uid})`">
         <template v-for="(layer, li) in renderedLayers" :key="li">
-          <g
-            :mask="
-              layer.erasers.length || (liveEraserCut && li === renderedLayers.length - 1)
-                ? `url(#e-${uid}-${li})`
-                : undefined
-            "
-          >
-            <defs v-if="layer.erasers.length || (liveEraserCut && li === renderedLayers.length - 1)">
+          <g :mask="layer.erasers.length ? `url(#e-${uid}-${li})` : undefined">
+            <defs v-if="layer.erasers.length">
               <mask
                 :id="`e-${uid}-${li}`"
                 maskUnits="userSpaceOnUse"
@@ -334,15 +458,6 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
                   stroke-linecap="round"
                   stroke-linejoin="round"
                 />
-                <path
-                  v-if="liveEraserCut && li === renderedLayers.length - 1"
-                  :d="liveEraserCut.d"
-                  fill="none"
-                  stroke="#000"
-                  :stroke-width="liveEraserCut.width"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
               </mask>
             </defs>
 
@@ -352,6 +467,7 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
                 :d="s.d"
                 :fill="s.color"
                 :fill-opacity="s.opacity"
+                :filter="s.graphite ? `url(#gr-${uid})` : undefined"
                 :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
               />
               <circle
@@ -361,6 +477,7 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
                 :r="s.dot.r"
                 :fill="s.color"
                 :fill-opacity="s.opacity"
+                :filter="s.graphite ? `url(#gr-${uid})` : undefined"
                 :style="s.blend ? { mixBlendMode: 'multiply' } : undefined"
               />
             </template>
@@ -373,6 +490,7 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
             :d="livePenPath.d"
             :fill="livePenPath.color"
             :fill-opacity="livePenPath.opacity"
+            :filter="livePenPath.graphite ? `url(#gr-${uid})` : undefined"
             :style="livePenPath.blend ? { mixBlendMode: 'multiply' } : undefined"
           />
           <circle
@@ -382,14 +500,15 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
             :r="livePenPath.dot.r"
             :fill="livePenPath.color"
             :fill-opacity="livePenPath.opacity"
+            :filter="livePenPath.graphite ? `url(#gr-${uid})` : undefined"
             :style="livePenPath.blend ? { mixBlendMode: 'multiply' } : undefined"
           />
         </template>
       </g>
 
-      <!-- Crisp Apple-style brush / eraser cursor -->
+      <!-- Crisp brush / whole-stroke object eraser cursor (supports Apple Pencil Hover tilt preview) -->
       <g
-        v-if="!disabled && showBrushCursor && lastHover"
+        v-if="cursorEnabled && lastHover"
         :opacity="overBoard ? 1 : 0"
         style="transition: opacity 120ms ease"
         pointer-events="none"
@@ -407,9 +526,10 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
           :cx="lastHover.x"
           :cy="lastHover.y"
           :r="cursorRadius"
-          :fill="tool.kind === 'eraser' ? (cursorOnDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)') : 'none'"
-          :stroke="cursorOnDark ? 'rgba(255,255,255,0.78)' : 'rgba(0,0,0,0.62)'"
+          :fill="tool.kind === 'eraser' ? (cursorOnDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)') : 'none'"
+          :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
           stroke-width="1"
+          :stroke-dasharray="tool.kind === 'eraser' ? '3 2.5' : undefined"
         />
         <template v-if="tool.kind === 'eraser'">
           <path
@@ -420,7 +540,7 @@ const cursorRadius = computed(() => Math.max((props.tool.size || 5) / 2, 3.5))
           />
           <path
             :d="`M${lastHover.x - 3} ${lastHover.y}h6M${lastHover.x} ${lastHover.y - 3}v6`"
-            :stroke="cursorOnDark ? 'rgba(255,255,255,0.78)' : 'rgba(0,0,0,0.62)'"
+            :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
             stroke-width="1"
           />
         </template>

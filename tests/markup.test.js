@@ -6,23 +6,34 @@ import {
   buildHitEntry,
   dotRadius,
   eraseLayers,
+  ERASER_SIZES,
+  nearestPresetIndex,
+  OPACITY_PRESETS,
   PEN_BY_ID,
+  pencilEffectiveOpacity,
   PENS,
   pointHitsEntry,
   rekeyStrokes,
+  SIZE_LABELS,
+  stepPresetSize,
+  strokeHitsSegment,
   strokePath,
   toSvg,
 } from '../engine/index.js'
 import { adaptColorForTheme, adaptStrokeForTheme, colorOf, DARK_INK, LIGHT_INK } from '../utils/colors.js'
 import { clusters, inkCount, isTextStroke, layerColor } from '../utils/clusters.js'
 
-test('pen presets stay streamlined with pen + highlighter and respond to real hardware pressure', () => {
-  assert.equal(PENS.length, 2)
-  assert.equal(PEN_BY_ID.pen.name, '画笔')
-  assert.equal(PEN_BY_ID.highlighter.name, '荧光笔')
+test('four distinct pens cover graphite tilt pencil, pressure pen, uniform fineliner, and multiply highlighter', () => {
+  assert.deepEqual(
+    PENS.map((p) => p.id),
+    ['pencil', 'pen', 'fineliner', 'highlighter'],
+  )
+  assert.equal(PEN_BY_ID.pencil.texture, 'graphite')
+  assert.equal(PEN_BY_ID.fineliner.ignorePressure, true)
   assert.equal(PEN_BY_ID.highlighter.blend, 'multiply')
 
-  const lightPath = strokePath(
+  // Real hardware pressure changes width for normal pen
+  const lightPen = strokePath(
     'pen',
     10,
     [
@@ -33,7 +44,7 @@ test('pen presets stay streamlined with pen + highlighter and respond to real ha
     true,
     { simulatePressure: false },
   )
-  const heavyPath = strokePath(
+  const heavyPen = strokePath(
     'pen',
     10,
     [
@@ -44,9 +55,91 @@ test('pen presets stay streamlined with pen + highlighter and respond to real ha
     true,
     { simulatePressure: false },
   )
-  assert.ok(lightPath.startsWith('M'))
-  assert.ok(heavyPath.startsWith('M'))
-  assert.notEqual(lightPath, heavyPath)
+  assert.notEqual(lightPen, heavyPen)
+
+  // Fineliner stays strictly uniform regardless of pressure
+  const lightFine = strokePath(
+    'fineliner',
+    4,
+    [
+      [0, 0, 0.15],
+      [40, 0, 0.15],
+      [80, 0, 0.15],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  const heavyFine = strokePath(
+    'fineliner',
+    4,
+    [
+      [0, 0, 0.95],
+      [40, 0, 0.95],
+      [80, 0, 0.95],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  assert.equal(lightFine, heavyFine)
+
+  // Pencil tilt widens stroke and softens graphite density
+  const uprightPencil = strokePath(
+    'pencil',
+    4,
+    [
+      [0, 0, 0.6, 0],
+      [40, 0, 0.6, 0],
+      [80, 0, 0.6, 0],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  const tiltedPencil = strokePath(
+    'pencil',
+    4,
+    [
+      [0, 0, 0.6, 0.9],
+      [40, 0, 0.6, 0.9],
+      [80, 0, 0.6, 0.9],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  assert.notEqual(uprightPencil, tiltedPencil)
+  const opUpright = pencilEffectiveOpacity({
+    pen: 'pencil',
+    opacity: 0.85,
+    shape: { simulatePressure: false },
+    points: [[0, 0, 0.8, 0]],
+  })
+  const opTilted = pencilEffectiveOpacity({
+    pen: 'pencil',
+    opacity: 0.85,
+    shape: { simulatePressure: false },
+    points: [[0, 0, 0.8, 0.9]],
+  })
+  assert.ok(opTilted < opUpright)
+
+  // Whole-stroke object eraser catches fast crossing swipes and misses distant swipes
+  const line = { id: 9, pen: 'fineliner', size: 2.5, points: [[10, 50, 0.5], [110, 50, 0.5]] }
+  assert.equal(strokeHitsSegment(line, 60, 10, 60, 90, 8), true)
+  assert.equal(strokeHitsSegment(line, 10, 10, 110, 10, 8), false)
+
+  // Every pen & eraser defines exactly 5 fixed size presets (no stepless sizing)
+  assert.equal(SIZE_LABELS.length, 5)
+  assert.equal(ERASER_SIZES.length, 5)
+  assert.equal(OPACITY_PRESETS.length, 4)
+  for (const p of PENS) {
+    assert.equal(p.sizes.length, 5, `${p.id} should have 5 preset sizes`)
+    assert.ok(p.sizes.includes(p.defaultSize), `${p.id} defaultSize should be one of its 5 presets`)
+  }
+  assert.equal(nearestPresetIndex(PEN_BY_ID.pen.sizes, 5), 2)
+  assert.equal(stepPresetSize(PEN_BY_ID.pen.sizes, 5, 1), PEN_BY_ID.pen.sizes[3])
+  assert.equal(stepPresetSize(PEN_BY_ID.pen.sizes, PEN_BY_ID.pen.sizes[0], -1), PEN_BY_ID.pen.sizes[0])
+
+  // SVG export includes graphite grain filter when pencil strokes exist
+  const pencilSvg = toSvg([{ id: 10, pen: 'pencil', color: '#111111', size: 3, opacity: 0.85, points: [[0, 0, 0.5], [30, 10, 0.5]] }], 200, 100)
+  assert.ok(pencilSvg.includes('id="gm-graphite"'))
 })
 
 test('strokePath generates closed SVG polygon paths for points and single dots', () => {
@@ -134,5 +227,11 @@ test('package contains zero React imports and zero native browser pickers or dia
       if (/(?<![.\w])(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(src)) bad.push(`${d}/${file}:native-dialog`)
     }
   }
+  // Toolbar hover styles must be pointer-event driven ([data-hover]) rather than gated by @media (hover: hover),
+  // so iPadOS Apple Pencil Hover works reliably even when primary pointer is coarse touch.
+  const css = fs.readFileSync(path.join(root, 'styles', 'markup.css'), 'utf8')
+  assert.equal(/@media\s*\(\s*hover\s*:\s*hover\s*\)/.test(css), false)
+  assert.ok(css.includes("[data-hover='pen']"))
+
   assert.deepEqual(bad, [])
 })

@@ -1,8 +1,8 @@
 import type { DefineComponent, Plugin } from 'vue'
 
-export type PenId = 'pen' | 'highlighter'
+export type PenId = 'pencil' | 'pen' | 'fineliner' | 'highlighter'
 
-export type StrokePoint = [number, number, number]
+export type StrokePoint = [number, number, number] | [number, number, number, number]
 
 export interface StrokeAnchor {
   id: string
@@ -58,16 +58,28 @@ export interface PenPreset {
   name: string
   enName: string
   key: string
+  sizes: number[]
   defaultSize: number
   defaultOpacity: number
   defaultColor?: string
+  texture?: 'graphite'
+  tiltSpread?: number
+  ignorePressure?: boolean
   blend?: 'multiply'
-  options: (size: number) => Record<string, unknown>
+  options: (size: number, ctx?: { realPressure?: boolean }) => Record<string, unknown>
 }
 
 export declare const PENS: PenPreset[]
 export declare const PEN_BY_ID: Record<PenId, PenPreset>
 export declare const NARROW_PEN_IDS: PenId[]
+export declare const SIZE_LABELS: string[]
+export declare const ERASER_SIZES: number[]
+export declare const OPACITY_PRESETS: number[]
+export declare function nearestPresetIndex(presets: number[], value: number): number
+export declare function stepPresetSize(presets: number[], current: number, delta: number): number
+export declare function pencilEffectiveOpacity(stroke: MarkupStroke): number
+export declare function segmentsIntersect(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): boolean
+export declare function strokeHitsSegment(stroke: MarkupStroke, ax: number, ay: number, bx: number, by: number, radius?: number): boolean
 export declare const LIGHT_INK: string
 export declare const DARK_INK: string
 export declare const PEOPLE_COLORS: string[]

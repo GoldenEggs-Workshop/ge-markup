@@ -1,5 +1,5 @@
 // Pure-JS freehand stroke polygon outline generator (adapted from drawesome, MIT).
-// Takes raw [x, y, pressure] samples and produces closed polygon rings suitable for SVG fill paths.
+// Supports raw [x, y, pressure] and optional [x, y, pressure, tilt] (tilt in 0..1 for pencil shading).
 
 const FAST = 26
 const RESPONSE_DISTANCE = 14
@@ -50,10 +50,13 @@ function walk(points, streamline, step) {
   const smooth = [points[0]]
   for (let i = 1; i < points.length; i++) {
     const p = smooth[smooth.length - 1]
+    const pTilt = p[3] ?? 0
+    const cTilt = points[i][3] ?? 0
     smooth.push([
       p[0] + (points[i][0] - p[0]) * t,
       p[1] + (points[i][1] - p[1]) * t,
       points[i][2],
+      pTilt + (cTilt - pTilt) * 0.35,
     ])
   }
   const speed = [0]
@@ -64,6 +67,7 @@ function walk(points, streamline, step) {
   out.push({
     p: [smooth[0][0], smooth[0][1]],
     pressure: smooth[0][2] >= 0 ? smooth[0][2] : 0.5,
+    tilt: smooth[0][3] > 0 ? smooth[0][3] : 0,
     speed: speed[0],
     along: 0,
   })
@@ -77,9 +81,12 @@ function walk(points, streamline, step) {
     while (d <= seg) {
       const f = d / seg
       along += step
+      const aTilt = a[3] > 0 ? a[3] : 0
+      const bTilt = b[3] > 0 ? b[3] : 0
       out.push({
         p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f],
         pressure: b[2] >= 0 ? b[2] : 0.5,
+        tilt: aTilt + (bTilt - aTilt) * f,
         speed: speed[i],
         along,
       })
@@ -93,6 +100,7 @@ function walk(points, streamline, step) {
     out.push({
       p: [last[0], last[1]],
       pressure: last[2] >= 0 ? last[2] : 0.5,
+      tilt: last[3] > 0 ? last[3] : 0,
       speed: speed[speed.length - 1],
       along: tail.along + dist(tail.p, last),
     })
@@ -114,6 +122,7 @@ export function getStroke(raw, options = {}) {
     nibContrast = 0,
     openAt = 1,
     flatEnds = false,
+    tiltSpread = 0,
   } = options
 
   if (size <= 0 || !raw || raw.length === 0) return []
@@ -125,8 +134,9 @@ export function getStroke(raw, options = {}) {
   if (pts.length === 1) {
     const open = simulatePressure
       ? 1 - thinning + thinning * easing(Math.max(0, Math.min(1, openAt)))
-      : 1
-    const r = taperStart > 0 ? nib * TAPER_FLOOR : nib * open
+      : 1 - thinning + thinning * easing(Math.max(0, Math.min(1, pts[0].pressure)))
+    const tiltFactor = tiltSpread > 0 ? 1 + (pts[0].tilt || 0) * tiltSpread : 1
+    const r = (taperStart > 0 ? nib * TAPER_FLOOR : nib * open) * tiltFactor
     disc(pts[0].p[0], pts[0].p[1], Math.max(MIN_RADIUS, r), rings)
     return rings
   }
@@ -171,7 +181,8 @@ export function getStroke(raw, options = {}) {
       pressure = pts[i].pressure
     }
     const shaped = easing(Math.max(0, Math.min(1, pressure)))
-    let r = nib * (1 - bite + bite * shaped) * scale * pulse(pts[i].along)
+    const tiltFactor = tiltSpread > 0 ? 1 + (pts[i].tilt || 0) * tiltSpread : 1
+    let r = nib * (1 - bite + bite * shaped) * scale * pulse(pts[i].along) * tiltFactor
     if (nibContrast > 0) {
       const span = Math.max(2, Math.round(nib / step))
       const prev = pts[Math.max(0, i - span)]

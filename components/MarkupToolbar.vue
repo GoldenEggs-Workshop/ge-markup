@@ -1,10 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import BarSlider from './BarSlider.vue'
+import { ERASER_SIZES, nearestPresetIndex, OPACITY_PRESETS, PEN_BY_ID, SIZE_LABELS } from '../engine/index.js'
 import MorphBar from './MorphBar.vue'
 import PenIcon from './PenIcon.vue'
 
 // Authentic Apple PencilKit-inspired Studio Morphing Toolbar (pure Vue 3, native Chinese UI).
+// Features pointer-type-aware Apple Pencil Hover, Level-1 quick color dots, and 5 fixed brush size presets.
 const props = defineProps({
   placement: { type: String, default: 'bottom' }, // 'bottom' | 'left'
   collapsed: { type: Boolean, default: false },
@@ -19,6 +20,7 @@ const props = defineProps({
   canRedo: { type: Boolean, default: false },
   hasStrokes: { type: Boolean, default: false },
   showClear: { type: Boolean, default: true },
+  interactToken: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['select', 'toggle-text', 'patch', 'undo', 'redo', 'clear', 'collapse', 'expand'])
@@ -44,15 +46,46 @@ watch(
   () => props.collapsed,
   (c) => {
     if (c) mode.value = 'tools'
+    clearHover()
+    hideTip(true)
   },
 )
+
+watch(
+  () => props.interactToken,
+  () => {
+    if (mode.value !== 'tools') mode.value = 'tools'
+  },
+)
+
+watch(mode, () => {
+  clearHover()
+  hideTip(true)
+})
 
 const vertical = computed(() => props.placement !== 'bottom')
 const isEraser = computed(() => !props.textMode && props.tool.active === 'eraser')
 const activeSize = computed(() => (isEraser.value ? props.tool.eraserSize : props.tool.size))
-const maxSize = computed(() => (isEraser.value ? 100 : 64))
-const brushDotPx = computed(() => 6 + (activeSize.value / maxSize.value) * 16)
+const sizePresets = computed(() =>
+  isEraser.value ? ERASER_SIZES : PEN_BY_ID[props.tool.active]?.sizes || PEN_BY_ID.pen.sizes,
+)
+const activeSizeIdx = computed(() => nearestPresetIndex(sizePresets.value, activeSize.value))
+const SIZE_DOT_PX = [6, 9, 12, 15, 19]
+const brushDotPx = computed(() => SIZE_DOT_PX[activeSizeIdx.value] ?? 12)
 const panelIds = ['tools', 'ink', 'spectrum', 'brush']
+
+// 5 common colors surfaced directly on Level 1 for 1-tap switching (墨色 / 红色 / 蓝色 / 绿色 / 黄色).
+const quickSwatches = computed(() => {
+  const s = props.swatches || []
+  const yellow = props.tool.active === 'highlighter' ? '#fff01f' : s[4] || '#d97706'
+  return [
+    { hex: s[0] || '#111111', name: props.theme === 'dark' ? '暖纸白' : '墨黑' },
+    { hex: s[2] || '#e5484d', name: '红色' },
+    { hex: s[7] || '#2563eb', name: '蓝色' },
+    { hex: s[5] || '#16a34a', name: '绿色' },
+    { hex: yellow, name: props.tool.active === 'highlighter' ? '荧光黄' : '黄色' },
+  ]
+})
 
 function isLightHex(hex) {
   const m = /^#?([\da-f]{6})$/i.exec(String(hex || '').trim())
@@ -74,10 +107,7 @@ function onHexInput(e) {
   const raw = e.target.value
   hexText.value = raw
   const parsed = normaliseHex(raw)
-  if (parsed) {
-    emit('patch', { color: parsed })
-    if (isEraser.value) emit('select', 'pen')
-  }
+  if (parsed) emit('patch', { color: parsed })
 }
 
 function onHexBlur() {
@@ -90,10 +120,7 @@ async function pickFromScreen() {
   pickingScreen = true
   try {
     const { sRGBHex } = await new window.EyeDropper().open()
-    if (sRGBHex) {
-      emit('patch', { color: sRGBHex })
-      if (isEraser.value) emit('select', 'pen')
-    }
+    if (sRGBHex) emit('patch', { color: sRGBHex })
   } catch {
   } finally {
     pickingScreen = false
@@ -102,10 +129,55 @@ async function pickFromScreen() {
 
 function pickSwatch(hex) {
   emit('patch', { color: hex })
-  if (isEraser.value) emit('select', 'pen')
 }
 
-// Smooth rolling Chinese tooltip (adapted from drawesome Tooltip, MIT)
+function pickSizePreset(val) {
+  emit('patch', isEraser.value ? { eraserSize: val } : { size: val })
+}
+
+function pickOpacityPreset(val) {
+  emit('patch', { opacity: val })
+}
+
+function isOpacityActive(val) {
+  return Math.abs((props.tool.opacity ?? 1) - val) < 0.08
+}
+
+function onToolClick(id) {
+  const alreadyActive = !props.textMode && props.tool.active === id
+  if (alreadyActive) {
+    mode.value = mode.value === 'brush' ? 'tools' : 'brush'
+    return
+  }
+  emit('select', id)
+}
+
+// Pointer-type-aware hover engine: works natively with iPadOS Apple Pencil Hover (where @media (hover: hover) is false)
+// and desktop mouse, while ignoring finger touch events so iOS never leaves sticky hover states.
+const hoveredId = ref('')
+const hoverKind = ref('') // '' | 'pen' | 'mouse'
+const hoverTilt = ref(0)
+
+function clearHover(id = '') {
+  if (id && hoveredId.value !== id) return
+  hoveredId.value = ''
+  hoverKind.value = ''
+  hoverTilt.value = 0
+}
+
+function updatePenTilt(e) {
+  if (e.pointerType !== 'pen' || !e.currentTarget) {
+    hoverTilt.value = 0
+    return
+  }
+  const r = e.currentTarget.getBoundingClientRect()
+  const relX = r.width > 0 ? ((e.clientX - r.left) / r.width) * 2 - 1 : 0
+  const stylusBias = typeof e.tiltX === 'number' ? Math.max(-1, Math.min(1, e.tiltX / 28)) : 0
+  const deg = Math.max(-3.6, Math.min(3.6, relX * 2.1 + stylusBias * 1.5))
+  hoverTilt.value = Math.round(deg * 100) / 100
+}
+
+// Smooth 3D rolling Chinese tooltip (adapted from drawesome Tooltip, MIT)
 const tip = ref(null) // { label, hint, x, y, at }
 const tipLeaving = ref(null)
 const tipClosing = ref(false)
@@ -123,8 +195,10 @@ function clearTipTimers() {
   clearTimeout(exitTimer)
 }
 
-function showTip(el, label, hint = '') {
-  if (props.narrow || !el) return
+function showTip(el, label, hint = '', pointerType = 'mouse') {
+  if (!el || (!label && !hint)) return
+  // On narrow/iPad Split View, still show tooltips when Apple Pencil hovers (pointerType === 'pen').
+  if (props.narrow && pointerType !== 'pen') return
   clearTimeout(delayTimer)
   clearTimeout(leaveTimer)
   clearTimeout(exitTimer)
@@ -132,7 +206,10 @@ function showTip(el, label, hint = '') {
   const place = () => {
     const r = el.getBoundingClientRect()
     const at = props.placement === 'left' ? 'right' : 'top'
-    const x = Math.round(at === 'right' ? r.right + 12 : r.left + r.width / 2)
+    let x = Math.round(at === 'right' ? r.right + 12 : r.left + r.width / 2)
+    if (at === 'top' && typeof window !== 'undefined') {
+      x = Math.max(48, Math.min(window.innerWidth - 48, x))
+    }
     const y = Math.round(at === 'top' ? r.top - 10 : r.top + r.height / 2)
     if (tip.value && tip.value.label !== label) {
       tipLeaving.value = { label: tip.value.label, hint: tip.value.hint }
@@ -144,7 +221,7 @@ function showTip(el, label, hint = '') {
     tipOpen = true
   }
   if (tipOpen) place()
-  else delayTimer = setTimeout(place, 320)
+  else delayTimer = setTimeout(place, pointerType === 'pen' ? 140 : 320)
 }
 
 function hideTip(immediate = false) {
@@ -164,15 +241,50 @@ function hideTip(immediate = false) {
   else leaveTimer = setTimeout(go, 120)
 }
 
-function tipBind(label, hint = '') {
-  return {
+function hoverBind(id, label = '', hint = '', { tilt = false } = {}) {
+  const activeHover = hoveredId.value === id ? hoverKind.value : undefined
+  const out = {
+    'data-hover': activeHover,
     onPointerenter: (e) => {
       if (e.pointerType === 'touch') return
-      showTip(e.currentTarget, label, hint)
+      if (!e.currentTarget?.disabled) {
+        hoveredId.value = id
+        hoverKind.value = e.pointerType === 'pen' ? 'pen' : 'mouse'
+        if (tilt) updatePenTilt(e)
+      }
+      if (label) showTip(e.currentTarget, label, hint, e.pointerType)
     },
-    onPointerleave: () => hideTip(false),
-    onPointerdown: () => hideTip(true),
+    onPointermove: (e) => {
+      if (e.pointerType === 'touch') return
+      if (!e.currentTarget?.disabled) {
+        hoveredId.value = id
+        hoverKind.value = e.pointerType === 'pen' ? 'pen' : 'mouse'
+        if (tilt) updatePenTilt(e)
+      }
+    },
+    onPointerleave: () => {
+      clearHover(id)
+      if (label) hideTip(false)
+    },
+    onPointercancel: () => {
+      clearHover(id)
+      if (label) hideTip(true)
+    },
+    onPointerdown: (e) => {
+      if (e.pointerType === 'touch') clearHover(id)
+      if (label) hideTip(true)
+    },
   }
+  if (tilt && activeHover === 'pen') out.style = { '--gm-hover-tilt': `${hoverTilt.value}deg` }
+  return out
+}
+
+function onExpandHover({ el, pointerType }) {
+  showTip(el, '展开标注工具', '', pointerType)
+}
+
+function onExpandLeave(immediate = false) {
+  hideTip(Boolean(immediate))
 }
 
 onBeforeUnmount(clearTipTimers)
@@ -193,6 +305,8 @@ onBeforeUnmount(clearTipTimers)
         :collapsed="collapsed"
         :class="vertical ? ['gm-tb-vertical', placement === 'left' ? 'gm-tb-left' : 'gm-tb-right'] : ''"
         @expand="emit('expand')"
+        @expand-hover="onExpandHover"
+        @expand-leave="onExpandLeave"
       >
         <!-- Collapsed circular floating badge with 3D peeking studio pen -->
         <template #collapsed>
@@ -205,7 +319,7 @@ onBeforeUnmount(clearTipTimers)
           </span>
         </template>
 
-        <!-- Panel 1: Main Tools -->
+        <!-- Panel 1: Main Tools + Inline Quick Colors -->
         <template #tools>
           <span class="gm-tb-seated">
             <button
@@ -213,7 +327,7 @@ onBeforeUnmount(clearTipTimers)
               class="gm-tb-round"
               :disabled="!canUndo"
               aria-label="撤销"
-              v-bind="tipBind('撤销', '⌘Z')"
+              v-bind="hoverBind('undo', '撤销', '⌘Z')"
               @click="emit('undo')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -229,7 +343,7 @@ onBeforeUnmount(clearTipTimers)
               class="gm-tb-round"
               :disabled="!canRedo"
               aria-label="重做"
-              v-bind="tipBind('重做', '⇧⌘Z')"
+              v-bind="hoverBind('redo', '重做', '⇧⌘Z')"
               @click="emit('redo')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -246,7 +360,7 @@ onBeforeUnmount(clearTipTimers)
               data-tone="danger"
               :disabled="!hasStrokes"
               aria-label="清空"
-              v-bind="tipBind('清空全部')"
+              v-bind="hoverBind('clear', '清空全部')"
               @click="emit('clear')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="gm-trash-icon" aria-hidden="true">
@@ -261,7 +375,7 @@ onBeforeUnmount(clearTipTimers)
 
           <span class="gm-tb-divider" />
 
-          <!-- 3D Studio Pens -->
+          <!-- 3D Studio Pens (tap active pen again to pick 5-stop size) -->
           <button
             v-for="p in pens"
             :key="p.id"
@@ -270,8 +384,8 @@ onBeforeUnmount(clearTipTimers)
             :data-active="!textMode && tool.active === p.id ? '' : undefined"
             :aria-label="p.name"
             :aria-pressed="!textMode && tool.active === p.id"
-            v-bind="tipBind(p.name, p.key.toUpperCase())"
-            @click="emit('select', p.id)"
+            v-bind="hoverBind(`pen:${p.id}`, p.name, p.key.toUpperCase(), { tilt: true })"
+            @click="onToolClick(p.id)"
           >
             <PenIcon
               :id="p.id"
@@ -280,15 +394,15 @@ onBeforeUnmount(clearTipTimers)
             />
           </button>
 
-          <!-- 3D Studio Eraser -->
+          <!-- 3D Studio Whole-Stroke Eraser -->
           <button
             type="button"
             class="gm-tb-tool"
             :data-active="isEraser ? '' : undefined"
-            aria-label="橡皮擦"
+            aria-label="整条擦除"
             :aria-pressed="isEraser"
-            v-bind="tipBind('橡皮擦', 'E')"
-            @click="emit('select', 'eraser')"
+            v-bind="hoverBind('pen:eraser', '整条擦除', 'E', { tilt: true })"
+            @click="onToolClick('eraser')"
           >
             <PenIcon
               id="eraser"
@@ -307,7 +421,7 @@ onBeforeUnmount(clearTipTimers)
               :data-active="textMode ? '' : undefined"
               aria-label="文字标记"
               :aria-pressed="textMode"
-              v-bind="tipBind(textMode ? '文字标记中' : '文字标记', 'T')"
+              v-bind="hoverBind('text', textMode ? '文字标记中' : '文字标记', 'T')"
               @click="emit('toggle-text')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -318,13 +432,13 @@ onBeforeUnmount(clearTipTimers)
             </button>
           </span>
 
-          <!-- Live Brush Size Dot -> morphs to BarSlider panel -->
+          <!-- Live Brush Size Dot -> morphs to 5-preset Thickness panel -->
           <span class="gm-tb-seated">
             <button
               type="button"
               class="gm-tb-round"
-              :aria-label="isEraser ? '橡皮大小' : '粗细与透明度'"
-              v-bind="tipBind(isEraser ? '橡皮大小' : '粗细与透明度')"
+              :aria-label="isEraser ? '擦除范围（5档）' : '笔刷粗细（5档）'"
+              v-bind="hoverBind('brush', isEraser ? `擦除范围 · ${SIZE_LABELS[activeSizeIdx]}` : `粗细 · ${SIZE_LABELS[activeSizeIdx]}`, '[ ]')"
               @click="mode = 'brush'"
             >
               <span
@@ -332,20 +446,38 @@ onBeforeUnmount(clearTipTimers)
                 :style="{
                   width: `${brushDotPx}px`,
                   height: `${brushDotPx}px`,
-                  background: isEraser ? '#c9c7c2' : tool.color,
+                  background: isEraser ? '#9e9c97' : tool.color,
                   opacity: isEraser ? 1 : tool.opacity,
                 }"
               />
             </button>
           </span>
 
-          <!-- Conic Color Wheel -> morphs to Swatches panel -->
+          <span class="gm-tb-divider" />
+
+          <!-- Level-1 Inline Quick Colors (horizontal bar) -->
+          <div v-if="!vertical" class="gm-tb-qcolors" role="group" aria-label="常用颜色">
+            <button
+              v-for="q in quickSwatches"
+              :key="q.hex"
+              type="button"
+              class="gm-tb-qcolor"
+              :data-active="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase() ? '' : undefined"
+              :style="{ background: q.hex }"
+              :aria-label="q.name"
+              :aria-pressed="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase()"
+              v-bind="hoverBind(`q:${q.hex}`, q.name)"
+              @click="pickSwatch(q.hex)"
+            />
+          </div>
+
+          <!-- Conic Color Wheel -> morphs to Full Swatches & Custom Hex -->
           <span class="gm-tb-seated">
             <button
               type="button"
               class="gm-tb-round"
-              :aria-label="`颜色 — ${tool.color}`"
-              v-bind="tipBind('颜色')"
+              :aria-label="`更多颜色 — ${tool.color}`"
+              v-bind="hoverBind('ink', vertical ? '颜色' : '更多颜色')"
               @click="mode = 'ink'"
             >
               <span class="gm-tb-wheel">
@@ -362,7 +494,7 @@ onBeforeUnmount(clearTipTimers)
               type="button"
               class="gm-tb-round"
               aria-label="收起工具栏"
-              v-bind="tipBind('收起工具栏')"
+              v-bind="hoverBind('collapse', '收起工具栏')"
               @click="emit('collapse')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -375,14 +507,14 @@ onBeforeUnmount(clearTipTimers)
           </span>
         </template>
 
-        <!-- Panel 2: Color Swatches -->
+        <!-- Panel 2: Full Color Swatches -->
         <template #ink>
           <div class="gm-tb-row gm-morph-centered gm-tb-ink-row">
             <button
               type="button"
               class="gm-tb-round"
               aria-label="返回工具栏"
-              v-bind="tipBind('返回')"
+              v-bind="hoverBind('back-ink', '返回')"
               @click="mode = 'tools'"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -399,7 +531,7 @@ onBeforeUnmount(clearTipTimers)
                 :data-active="tool.color?.toLowerCase() === c.toLowerCase() ? '' : undefined"
                 :style="{ background: c }"
                 :aria-label="`颜色 ${c}`"
-                :title="c"
+                v-bind="hoverBind(`sw:${c}`, c.toUpperCase())"
                 @click="pickSwatch(c)"
               >
                 <svg
@@ -422,7 +554,7 @@ onBeforeUnmount(clearTipTimers)
                 type="button"
                 class="gm-tb-custom"
                 aria-label="自定义颜色"
-                v-bind="tipBind('自定义颜色')"
+                v-bind="hoverBind('spectrum', '自定义颜色')"
                 @click="mode = 'spectrum'"
               >
                 <span />
@@ -438,7 +570,7 @@ onBeforeUnmount(clearTipTimers)
               type="button"
               class="gm-tb-round"
               aria-label="返回色板"
-              v-bind="tipBind('返回色板')"
+              v-bind="hoverBind('back-spec', '返回色板')"
               @click="mode = 'ink'"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -468,7 +600,7 @@ onBeforeUnmount(clearTipTimers)
               type="button"
               class="gm-tb-round"
               aria-label="屏幕取色"
-              v-bind="tipBind('屏幕取色')"
+              v-bind="hoverBind('eyedrop', '屏幕取色')"
               @click="pickFromScreen"
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -480,14 +612,14 @@ onBeforeUnmount(clearTipTimers)
           </div>
         </template>
 
-        <!-- Panel 4: Tactile Size & Opacity BarSliders -->
+        <!-- Panel 4: 5 Fixed Thickness Presets + 4 Discrete Opacity Chips (Zero Stepless Sliders) -->
         <template #brush>
           <div class="gm-tb-row gm-morph-centered gm-tb-tail">
             <button
               type="button"
               class="gm-tb-round"
               aria-label="返回工具栏"
-              v-bind="tipBind('返回')"
+              v-bind="hoverBind('back-brush', '返回')"
               @click="mode = 'tools'"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -495,30 +627,48 @@ onBeforeUnmount(clearTipTimers)
               </svg>
             </button>
             <span class="gm-tb-divider" />
-            <BarSlider
-              :vertical="vertical"
-              :label="isEraser ? '橡皮大小' : '粗细'"
-              :value="activeSize"
-              :min="isEraser ? 8 : 1"
-              :max="maxSize"
-              :curve="2"
-              :display="String(Math.round(activeSize))"
-              :color="isEraser ? '#c9c7c2' : tool.color"
-              @change="(n) => emit('patch', isEraser ? { eraserSize: Math.round(n) } : { size: Math.max(1, Math.round(n * 10) / 10) })"
-            />
+            <div class="gm-tb-sizes" role="radiogroup" :aria-label="isEraser ? '擦除范围档位' : '笔刷粗细档位'">
+              <button
+                v-for="(sz, idx) in sizePresets"
+                :key="sz"
+                type="button"
+                role="radio"
+                class="gm-tb-size-btn"
+                :data-active="activeSizeIdx === idx ? '' : undefined"
+                :aria-checked="activeSizeIdx === idx"
+                :aria-label="`${SIZE_LABELS[idx]} ${sz}`"
+                v-bind="hoverBind(`sz:${idx}`, `${SIZE_LABELS[idx]} · ${sz}`)"
+                @click="pickSizePreset(sz)"
+              >
+                <span
+                  class="gm-tb-size-dot"
+                  :style="{
+                    width: `${SIZE_DOT_PX[idx]}px`,
+                    height: `${SIZE_DOT_PX[idx]}px`,
+                    background: isEraser ? '#9e9c97' : tool.color,
+                    opacity: isEraser ? 1 : tool.opacity,
+                  }"
+                />
+              </button>
+            </div>
             <template v-if="!isEraser && !narrow">
               <span class="gm-tb-divider" />
-              <BarSlider
-                :vertical="vertical"
-                label="透明度"
-                :value="tool.opacity"
-                :min="0.08"
-                :max="1"
-                :display="`${Math.round(tool.opacity * 100)}%`"
-                :color="tool.color"
-                :checker="true"
-                @change="(opacity) => emit('patch', { opacity })"
-              />
+              <div class="gm-tb-alphas" role="radiogroup" aria-label="不透明度档位">
+                <button
+                  v-for="op in OPACITY_PRESETS"
+                  :key="op"
+                  type="button"
+                  role="radio"
+                  class="gm-tb-alpha-btn"
+                  :data-active="isOpacityActive(op) ? '' : undefined"
+                  :aria-checked="isOpacityActive(op)"
+                  :aria-label="`不透明度 ${Math.round(op * 100)}%`"
+                  v-bind="hoverBind(`op:${op}`, `不透明度 ${Math.round(op * 100)}%`)"
+                  @click="pickOpacityPreset(op)"
+                >
+                  {{ Math.round(op * 100) }}%
+                </button>
+              </div>
             </template>
           </div>
         </template>

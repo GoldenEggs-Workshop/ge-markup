@@ -1,6 +1,13 @@
 // Serialize freehand strokes (and optional text notes) to standalone SVG markup.
-import { dotRadius, eraseLayers, polylinePath, strokePath } from './geometry.js'
+import { dotRadius, eraseLayers, pencilEffectiveOpacity, polylinePath, strokePath } from './geometry.js'
 import { PEN_BY_ID } from './pens.js'
+
+const GRAPHITE_FILTER_DEF =
+  '<filter id="gm-graphite" x="-4%" y="-4%" width="108%" height="108%" color-interpolation-filters="sRGB">' +
+  '<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="n"/>' +
+  '<feComponentTransfer in="n" result="g"><feFuncA type="discrete" tableValues="0.24 0.54 0.84 1 1"/></feComponentTransfer>' +
+  '<feComposite in="SourceGraphic" in2="g" operator="in"/>' +
+  '</filter>'
 
 function esc(value) {
   return String(value ?? '')
@@ -13,7 +20,9 @@ function esc(value) {
 function strokeMarkup(stroke) {
   const preset = PEN_BY_ID[stroke.pen] || PEN_BY_ID.pen
   const style = preset.blend === 'multiply' ? ' style="mix-blend-mode:multiply"' : ''
-  const paint = `fill="${esc(stroke.color || '#111111')}" fill-opacity="${stroke.opacity ?? 1}"${style}`
+  const filter = preset.texture === 'graphite' ? ' filter="url(#gm-graphite)"' : ''
+  const opacity = preset.texture === 'graphite' ? pencilEffectiveOpacity(stroke) : (stroke.opacity ?? 1)
+  const paint = `fill="${esc(stroke.color || '#111111')}" fill-opacity="${opacity}"${style}${filter}`
   const d = strokePath(stroke.pen, stroke.size || 4, stroke.points, true, stroke.shape)
   if (d) return `<path d="${d}" ${paint}/>`
   if (stroke.points?.length) {
@@ -91,6 +100,8 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
     })
     .join('')
 
+  const hasPencil = list.some((s) => s && !s.erase && s.pen === 'pencil')
+  const defs = hasPencil ? `<defs>${GRAPHITE_FILTER_DEF}</defs>` : ''
   const texts = includeText ? textMarkup(list, fallbackTextColor) : ''
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${backgroundMarkup(background, width, height)}${body}${texts}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${defs}${backgroundMarkup(background, width, height)}${body}${texts}</svg>`
 }

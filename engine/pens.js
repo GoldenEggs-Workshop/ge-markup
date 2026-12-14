@@ -1,27 +1,69 @@
-// Streamlined, restrained pen presets for @goldeneggs/markup.
-// Keeps only the two genuinely distinct annotation tools:
-//   - pen: pressure-sensitive ink pen (hardware stylus pressure + velocity fallback for mouse)
+// Four genuinely distinct annotation pens for @goldeneggs/markup:
+//   - pencil:     textured graphite grain + real pressure + stylus tilt shading
+//   - pen:        smooth pressure-sensitive ink pen (hardware pressure + mouse velocity fallback)
+//   - fineliner:  strictly uniform technical pen (zero pressure variation, constant width)
 //   - highlighter: chisel-tip multiply highlighter that never obscures underlying text
 
 const contrast = (t) => t * t * (3 - 2 * t)
 const stylusEase = (t) => Math.pow(Math.max(0, Math.min(1, t)), 0.85)
 
+export const SIZE_LABELS = ['极细', '细', '中', '粗', '极粗']
+export const ERASER_SIZES = [12, 18, 24, 32, 42]
+export const OPACITY_PRESETS = [0.3, 0.55, 0.8, 1]
+
 export const PENS = [
   {
+    id: 'pencil',
+    name: '铅笔',
+    enName: 'Pencil',
+    key: 'c',
+    sizes: [1.5, 3, 5, 7.5, 11],
+    defaultSize: 3,
+    defaultOpacity: 0.85,
+    texture: 'graphite',
+    tiltSpread: 2.6,
+    options: (size, { realPressure = false } = {}) => ({
+      size,
+      thinning: realPressure ? 0.58 : 0.45,
+      streamline: realPressure ? 0.38 : 0.48,
+      simulatePressure: !realPressure,
+      easing: realPressure ? stylusEase : contrast,
+      variance: 0.85,
+      tiltSpread: 2.6,
+    }),
+  },
+  {
     id: 'pen',
-    name: '画笔',
+    name: '普通笔',
     enName: 'Pen',
     key: 'p',
+    sizes: [2, 3.5, 5, 8, 13],
     defaultSize: 5,
     defaultOpacity: 1,
     options: (size, { realPressure = false } = {}) => ({
       size,
-      // Real hardware stylus gets a wider expressive dynamic range; mouse gets subtle natural taper.
       thinning: realPressure ? 0.72 : 0.45,
       streamline: realPressure ? 0.42 : 0.5,
       simulatePressure: !realPressure,
       easing: realPressure ? stylusEase : contrast,
-      variance: realPressure ? 0.12 : 0.28,
+      variance: realPressure ? 0.12 : 0.25,
+    }),
+  },
+  {
+    id: 'fineliner',
+    name: '针管笔',
+    enName: 'Fineliner',
+    key: 'f',
+    sizes: [1.5, 2.5, 3.5, 5, 7],
+    defaultSize: 2.5,
+    defaultOpacity: 1,
+    ignorePressure: true,
+    options: (size) => ({
+      size,
+      thinning: 0,
+      streamline: 0.55,
+      simulatePressure: false,
+      variance: 0,
     }),
   },
   {
@@ -29,10 +71,12 @@ export const PENS = [
     name: '荧光笔',
     enName: 'Highlighter',
     key: 'h',
+    sizes: [14, 20, 26, 34, 44],
     defaultSize: 26,
     defaultOpacity: 0.72,
     defaultColor: '#fff01f',
     blend: 'multiply',
+    ignorePressure: true,
     options: (size) => ({
       size,
       thinning: 0,
@@ -44,4 +88,25 @@ export const PENS = [
 ]
 
 export const PEN_BY_ID = Object.fromEntries(PENS.map((p) => [p.id, p]))
-export const NARROW_PEN_IDS = ['pen', 'highlighter']
+export const NARROW_PEN_IDS = ['pencil', 'pen', 'fineliner', 'highlighter']
+
+export function nearestPresetIndex(presets, value) {
+  if (!Array.isArray(presets) || !presets.length) return 0
+  let best = 0
+  let diff = Math.abs(presets[0] - value)
+  for (let i = 1; i < presets.length; i++) {
+    const d = Math.abs(presets[i] - value)
+    if (d < diff) {
+      diff = d
+      best = i
+    }
+  }
+  return best
+}
+
+export function stepPresetSize(presets, current, delta) {
+  if (!Array.isArray(presets) || !presets.length) return current
+  const idx = nearestPresetIndex(presets, current)
+  const next = Math.max(0, Math.min(presets.length - 1, idx + delta))
+  return presets[next]
+}
