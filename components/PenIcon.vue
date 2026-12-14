@@ -6,7 +6,7 @@ defineProps({
   id: { type: String, required: true }, // 'pencil' | 'pen' | 'fineliner' | 'highlighter' | 'eraser'
   color: { type: String, default: '#111111' },
   size: { type: Number, default: 30 },
-  badge: { type: [Number, String], default: undefined },
+  shortcut: { type: String, default: '' },
 })
 
 const W = 30
@@ -171,18 +171,18 @@ const g = {
       <path :d="`M5 ${BASE}V${FLARE}L9.4 21.4h11.2L25 ${FLARE}V${BASE}Z`" :fill="`url(#${g.tipShade})`" />
     </template>
 
-    <!-- Subtle numeric size gauge printed on the active barrel -->
+    <!-- Restrained stationery barrel silk-screen shortcut (1-5, desktop fine-pointer only) -->
     <text
-      v-if="badge !== undefined"
+      v-if="shortcut"
+      class="gm-pen-key"
       :x="W / 2"
-      :y="SHOULDER + 21"
+      y="51"
       text-anchor="middle"
       font-size="8.5"
       font-weight="600"
       fill="var(--gauge-ink, rgba(0,0,0,0.42))"
-      style="letter-spacing: -0.02em"
     >
-      {{ Math.round(Number(badge)) }}
+      {{ shortcut }}
     </text>
   </svg>
 </template>

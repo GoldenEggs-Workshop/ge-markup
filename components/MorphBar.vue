@@ -10,7 +10,7 @@ const props = defineProps({
   panelIds: { type: Array, required: true },
 })
 
-const emit = defineEmits(['expand', 'expand-hover', 'expand-leave'])
+const emit = defineEmits(['expand'])
 
 const panelEls = new Map()
 const extent = ref(null)
@@ -22,17 +22,14 @@ let rafId = 0
 function onExpandEnter(e) {
   if (e.pointerType === 'touch') return
   collapsedHover.value = e.pointerType === 'pen' ? 'pen' : 'mouse'
-  emit('expand-hover', { el: e.currentTarget, pointerType: e.pointerType })
 }
 
 function onExpandLeave() {
   collapsedHover.value = ''
-  emit('expand-leave')
 }
 
 function onExpandDown() {
   collapsedHover.value = ''
-  emit('expand-leave', true)
 }
 
 watch(

@@ -67,7 +67,7 @@ export function midpointPoint(a, b) {
 }
 
 export function uprightRadius(size, pCurve) {
-  return Math.max(1.35, (size || 3) * (0.5 + pCurve * 0.22))
+  return Math.max(1.45, (size || 3) * (0.54 + pCurve * 0.22))
 }
 
 export function shadeRadii(size, tilt) {
@@ -156,7 +156,7 @@ function buildTipSprite(rgb) {
       const ny = (y - half) / half
       const r = Math.hypot(nx, ny)
       if (r >= 1) continue
-      const a = r <= 0.52 ? 1 : Math.pow((1 - r) / 0.48, 1.35)
+      const a = r <= 0.62 ? 1 : Math.pow((1 - r) / 0.38, 1.3)
       const idx = (y * TIP_SIZE + x) * 4
       d[idx] = rgb[0]
       d[idx + 1] = rgb[1]
@@ -230,7 +230,7 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
   const dy = y1 - y0
   const dist = Math.hypot(dx, dy)
   const size = opts.size || 3
-  const baseOpacity = opts.opacity ?? 0.92
+  const baseOpacity = opts.opacity ?? 1
   const sim = opts.simulatePressure !== false
 
   const pr0 = p0[2] ?? 0.5
@@ -255,22 +255,22 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
   rawCtx.globalCompositeOperation = 'source-over'
 
   if (dist < 0.05) {
-    const p = sim ? 0.52 : clamp(pr0, 0.02, 1)
+    const p = sim ? 0.65 : clamp(pr0, 0.02, 1)
     if (t0 > 0.02) {
-      const pCurve = Math.pow(p, 0.52)
+      const pCurve = Math.pow(p, 0.55)
       const { rx, ry } = shadeRadii(size, t0)
       const angle = az0 !== null ? az0 : 0
       rawCtx.save()
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.2 + pCurve * 0.58), 0.14, 0.9)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.22 + pCurve * 0.62), 0.16, 0.94)
       rawCtx.translate(x0, y0)
       rawCtx.rotate(angle)
       rawCtx.drawImage(sprites.shade, -rx, -ry, rx * 2, ry * 2)
       rawCtx.restore()
       touch(x0, y0, Math.max(rx, ry) + 2)
     } else {
-      const pCurve = Math.pow(p, 0.46)
-      const r = uprightRadius(size, pCurve)
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.34 + pCurve * 0.62), 0.24, 0.98)
+      const r = uprightRadius(size, Math.pow(p, 0.45))
+      const pDark = Math.pow(p, 0.72)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.42 + pDark * 0.58), 0.34, 1)
       rawCtx.drawImage(sprites.tip, x0 - r, y0 - r, r * 2, r * 2)
       touch(x0, y0, r + 2)
     }
@@ -292,24 +292,24 @@ export function stampRawSegment(rawCtx, p0, p1, opts, carry = 0) {
     const az = lerpAngle(az0, az1, f)
 
     if (tilt > 0.02) {
-      const p = sim ? 0.52 : clamp(pr, 0.02, 1)
-      const pCurve = Math.pow(p, 0.52)
+      const p = sim ? 0.48 : clamp(pr, 0.02, 1)
+      const pCurve = Math.pow(p, 0.55)
       const { rx, ry } = shadeRadii(size, tilt)
       const angle = az !== null ? az : dirAngle + Math.PI / 2
       rawCtx.save()
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.08 + pCurve * 0.3) * (1 - tilt * 0.12), 0.06, 0.46)
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.07 + pCurve * 0.48) * (1 - tilt * 0.08), 0.07, 0.66)
       rawCtx.translate(x, y)
       rawCtx.rotate(angle)
       rawCtx.drawImage(sprites.shade, -rx, -ry, rx * 2, ry * 2)
       rawCtx.restore()
       touch(x, y, Math.max(rx, ry) + 2)
     } else {
-      const p = sim ? 0.48 : clamp(pr, 0.02, 1)
-      const pCurve = Math.pow(p, 0.46)
-      const r = uprightRadius(size, pCurve)
-      // Rich 2B graphite response: feather touch (~0.02) stays light silver-grey while normal writing (~0.15-0.35)
-      // writes crisp, confident dark graphite immediately.
-      rawCtx.globalAlpha = clamp(baseOpacity * (0.06 + pCurve * 0.66), 0.08, 0.86)
+      const p = sim ? 0.65 : clamp(pr, 0.015, 1)
+      const r = uprightRadius(size, Math.pow(p, 0.45))
+      const pDark = Math.pow(p, 0.72)
+      // Rich 2B/4B graphite pressure curve: whisper touch stays light silver-grey (~45%),
+      // normal handwriting (~0.18-0.35) writes crisp deep 2B black (~80-88%), firm reaches jet-black graphite!
+      rawCtx.globalAlpha = clamp(baseOpacity * (0.04 + pDark * 0.92), 0.04, 0.96)
       rawCtx.drawImage(sprites.tip, x - r, y - r, r * 2, r * 2)
       touch(x, y, r + 2)
     }
@@ -393,8 +393,22 @@ export function stampRawQuad(rawCtx, a, ctrl, b, opts, carry = 0) {
 /**
  * Apply world-locked 1:1 Retina sandpaper micro-grain from `rawCanvas` into `destCanvas`
  * restricted strictly to the dirty rect [minX..maxX, minY..maxY] (O(1) GPU cost!).
+ * Optional `burnish` adds physical graphite tooth-filling so upright writing reaches deep rich 2B/4B black
+ * while tilted shading keeps airy open sandpaper paper-grain contrast.
  */
-export function compositeGrainRect(rawCanvas, destCtx, dpr, boardW, boardH, minX, minY, maxX, maxY, opacityScale = 1) {
+export function compositeGrainRect(
+  rawCanvas,
+  destCtx,
+  dpr,
+  boardW,
+  boardH,
+  minX,
+  minY,
+  maxX,
+  maxY,
+  opacityScale = 1,
+  burnish = 0.58,
+) {
   const x = Math.max(0, Math.floor(minX))
   const y = Math.max(0, Math.floor(minY))
   const x2 = Math.min(boardW, Math.ceil(maxX))
@@ -425,6 +439,12 @@ export function compositeGrainRect(rawCanvas, destCtx, dpr, boardW, boardH, minX
     destCtx.globalAlpha = 1
     destCtx.fillStyle = pat
     destCtx.fillRect(x, y, w, h)
+  }
+
+  if (burnish > 0.005) {
+    destCtx.globalCompositeOperation = 'source-over'
+    destCtx.globalAlpha = clamp(opacityScale * burnish, 0.01, 0.85)
+    destCtx.drawImage(rawCanvas, sx, sy, sw, sh, sx / dpr, sy / dpr, sw / dpr, sh / dpr)
   }
   destCtx.restore()
 }
@@ -489,11 +509,17 @@ export function drawPencilHoverPreview(
         const oy = (((boardY * sc - cy) % GRAIN_CSS) + GRAIN_CSS) % GRAIN_CSS
         pat.setTransform(new DOMMatrix().translate(-ox, -oy).scale(0.5, 0.5))
       }
-      ctx.globalCompositeOperation = 'destination-in'
+    ctx.globalCompositeOperation = 'destination-in'
       ctx.globalAlpha = 1
       ctx.fillStyle = pat
       ctx.fillRect(0, 0, boxSize, boxSize)
     }
+  }
+  if (tilt <= 0.02) {
+    const r = Math.min(boxSize * 0.42, Math.max(2.6, uprightRadius(size, 0.4) * sc))
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = clamp(opacity * 0.45, 0.25, 0.6)
+    ctx.drawImage(sprites.tip, cx - r, cy - r, r * 2, r * 2)
   }
   ctx.restore()
 }
@@ -519,8 +545,15 @@ export function drawPencilStrokeBuffered(
   const opts = {
     color: stroke.color || '#111111',
     size: stroke.size || 3,
-    opacity: stroke.opacity ?? 0.92,
+    opacity: stroke.opacity ?? 1,
     simulatePressure: stroke.shape?.simulatePressure !== false,
+  }
+  let hasTilt = false
+  for (let i = 0; i < pts.length; i++) {
+    if ((pts[i][3] || 0) > 0.02) {
+      hasTilt = true
+      break
+    }
   }
 
   rawCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -582,7 +615,8 @@ export function drawPencilStrokeBuffered(
   }
 
   if (minX === Infinity) return
-  compositeGrainRect(rawCanvas, tempCtx, dpr, boardW, boardH, minX, minY, maxX, maxY, opacityScale)
+  const burnish = hasTilt ? 0.14 : 0.58
+  compositeGrainRect(rawCanvas, tempCtx, dpr, boardW, boardH, minX, minY, maxX, maxY, opacityScale, burnish)
 
   const bx = Math.max(0, Math.floor(minX))
   const by = Math.max(0, Math.floor(minY))

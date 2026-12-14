@@ -475,8 +475,8 @@ function onKeydown(e) {
     }
     return
   }
-  if (k === 'e') return selectTool('eraser')
-  const pen = pens.value.find((p) => p.key === k)
+  if (k === 'e' || k === '5') return selectTool('eraser')
+  const pen = pens.value.find((p) => p.key === k || p.shortcut === k)
   if (pen) selectTool(pen.id)
 }
 

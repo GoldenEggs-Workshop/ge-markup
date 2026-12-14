@@ -47,7 +47,6 @@ watch(
   (c) => {
     if (c) mode.value = 'tools'
     clearHover()
-    hideTip(true)
   },
 )
 
@@ -60,7 +59,6 @@ watch(
 
 watch(mode, () => {
   clearHover()
-  hideTip(true)
 })
 
 const vertical = computed(() => props.placement !== 'bottom')
@@ -169,72 +167,7 @@ function clearHover(target = null) {
   }
 }
 
-// Smooth 3D rolling Chinese tooltip (adapted from drawesome Tooltip, MIT)
-const tip = ref(null) // { label, hint, x, y, at }
-const tipLeaving = ref(null)
-const tipClosing = ref(false)
-const tipSwap = ref(0)
-let tipOpen = false
-let delayTimer = null
-let leaveTimer = null
-let settleTimer = null
-let exitTimer = null
-
-function clearTipTimers() {
-  clearTimeout(delayTimer)
-  clearTimeout(leaveTimer)
-  clearTimeout(settleTimer)
-  clearTimeout(exitTimer)
-}
-
-function showTip(el, label, hint = '', pointerType = 'mouse') {
-  if (!el || (!label && !hint)) return
-  // On narrow/iPad Split View, still show tooltips when Apple Pencil hovers (pointerType === 'pen').
-  if (props.narrow && pointerType !== 'pen') return
-  clearTimeout(delayTimer)
-  clearTimeout(leaveTimer)
-  clearTimeout(exitTimer)
-  tipClosing.value = false
-  const place = () => {
-    const r = el.getBoundingClientRect()
-    const at = props.placement === 'left' ? 'right' : 'top'
-    let x = Math.round(at === 'right' ? r.right + 12 : r.left + r.width / 2)
-    if (at === 'top' && typeof window !== 'undefined') {
-      x = Math.max(48, Math.min(window.innerWidth - 48, x))
-    }
-    const y = Math.round(at === 'top' ? r.top - 10 : r.top + r.height / 2)
-    if (tip.value && tip.value.label !== label) {
-      tipLeaving.value = { label: tip.value.label, hint: tip.value.hint }
-      tipSwap.value++
-      clearTimeout(settleTimer)
-      settleTimer = setTimeout(() => (tipLeaving.value = null), 260)
-    }
-    tip.value = { label, hint, x, y, at }
-    tipOpen = true
-  }
-  if (tipOpen) place()
-  else delayTimer = setTimeout(place, pointerType === 'pen' ? 140 : 320)
-}
-
-function hideTip(immediate = false) {
-  clearTimeout(delayTimer)
-  clearTimeout(leaveTimer)
-  const go = () => {
-    tipClosing.value = true
-    clearTimeout(exitTimer)
-    exitTimer = setTimeout(() => {
-      tipOpen = false
-      tip.value = null
-      tipLeaving.value = null
-      tipClosing.value = false
-    }, 160)
-  }
-  if (immediate) go()
-  else leaveTimer = setTimeout(go, 120)
-}
-
-function hoverBind(_id, label = '', hint = '') {
-  return {
+const hoverListeners = {
     onPointerenter: (e) => {
       if (e.pointerType === 'touch') return
       const el = e.currentTarget
@@ -243,34 +176,20 @@ function hoverBind(_id, label = '', hint = '') {
         el.setAttribute('data-hover', e.pointerType === 'pen' ? 'pen' : 'mouse')
         hoveredEl = el
       }
-      if (label) showTip(el, label, hint, e.pointerType)
     },
     onPointerleave: (e) => {
       clearHover(e.currentTarget)
-      if (label) hideTip(false)
     },
     onPointercancel: (e) => {
       clearHover(e.currentTarget)
-      if (label) hideTip(true)
     },
     onPointerdown: (e) => {
       if (e.pointerType === 'touch') clearHover(e.currentTarget)
-      if (label) hideTip(true)
     },
-  }
-}
-
-function onExpandHover({ el, pointerType }) {
-  showTip(el, '展开标注工具', '', pointerType)
-}
-
-function onExpandLeave(immediate = false) {
-  hideTip(Boolean(immediate))
 }
 
 onBeforeUnmount(() => {
   clearHover()
-  clearTipTimers()
 })
 </script>
 
@@ -289,8 +208,6 @@ onBeforeUnmount(() => {
         :collapsed="collapsed"
         :class="vertical ? ['gm-tb-vertical', placement === 'left' ? 'gm-tb-left' : 'gm-tb-right'] : ''"
         @expand="emit('expand')"
-        @expand-hover="onExpandHover"
-        @expand-leave="onExpandLeave"
       >
         <!-- Collapsed circular floating badge with 3D peeking studio pen -->
         <template #collapsed>
@@ -311,7 +228,7 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               :disabled="!canUndo"
               aria-label="撤销"
-              v-bind="hoverBind('undo', '撤销', '⌘Z')"
+              v-bind="hoverListeners"
               @click="emit('undo')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -327,7 +244,7 @@ onBeforeUnmount(() => {
               class="gm-tb-round"
               :disabled="!canRedo"
               aria-label="重做"
-              v-bind="hoverBind('redo', '重做', '⇧⌘Z')"
+              v-bind="hoverListeners"
               @click="emit('redo')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -344,7 +261,7 @@ onBeforeUnmount(() => {
               data-tone="danger"
               :disabled="!hasStrokes"
               aria-label="清空"
-              v-bind="hoverBind('clear', '清空全部')"
+              v-bind="hoverListeners"
               @click="emit('clear')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="gm-trash-icon" aria-hidden="true">
@@ -366,15 +283,15 @@ onBeforeUnmount(() => {
             type="button"
             class="gm-tb-tool"
             :data-active="!textMode && tool.active === p.id ? '' : undefined"
-            :aria-label="p.name"
+            :aria-label="`${p.name} (${p.shortcut})`"
             :aria-pressed="!textMode && tool.active === p.id"
-            v-bind="hoverBind(`pen:${p.id}`, p.name, p.key.toUpperCase())"
+            v-bind="hoverListeners"
             @click="onToolClick(p.id)"
           >
             <PenIcon
               :id="p.id"
               :color="inkFor(p.id)"
-              :badge="!textMode && tool.active === p.id ? activeSize : undefined"
+              :shortcut="p.shortcut"
             />
           </button>
 
@@ -383,15 +300,15 @@ onBeforeUnmount(() => {
             type="button"
             class="gm-tb-tool"
             :data-active="isEraser ? '' : undefined"
-            aria-label="整条擦除"
+            aria-label="整条擦除 (5)"
             :aria-pressed="isEraser"
-            v-bind="hoverBind('pen:eraser', '整条擦除', 'E')"
+            v-bind="hoverListeners"
             @click="onToolClick('eraser')"
           >
             <PenIcon
               id="eraser"
               :color="tool.color"
-              :badge="isEraser ? activeSize : undefined"
+              shortcut="5"
             />
           </button>
 
@@ -405,7 +322,7 @@ onBeforeUnmount(() => {
               :data-active="textMode ? '' : undefined"
               aria-label="文字标记"
               :aria-pressed="textMode"
-              v-bind="hoverBind('text', textMode ? '文字标记中' : '文字标记', 'T')"
+              v-bind="hoverListeners"
               @click="emit('toggle-text')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -422,7 +339,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               :aria-label="isEraser ? '擦除范围（5档）' : '笔刷粗细（5档）'"
-              v-bind="hoverBind('brush', isEraser ? `擦除范围 · ${SIZE_LABELS[activeSizeIdx]}` : `粗细 · ${SIZE_LABELS[activeSizeIdx]}`, '[ ]')"
+              v-bind="hoverListeners"
               @click="mode = 'brush'"
             >
               <span
@@ -450,7 +367,7 @@ onBeforeUnmount(() => {
               :style="{ background: q.hex }"
               :aria-label="q.name"
               :aria-pressed="!isEraser && tool.color?.toLowerCase() === q.hex.toLowerCase()"
-              v-bind="hoverBind(`q:${q.hex}`, q.name)"
+              v-bind="hoverListeners"
               @click="pickSwatch(q.hex)"
             />
           </div>
@@ -461,7 +378,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               :aria-label="`更多颜色 — ${tool.color}`"
-              v-bind="hoverBind('ink', vertical ? '颜色' : '更多颜色')"
+              v-bind="hoverListeners"
               @click="mode = 'ink'"
             >
               <span class="gm-tb-wheel">
@@ -478,7 +395,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               aria-label="收起工具栏"
-              v-bind="hoverBind('collapse', '收起工具栏')"
+              v-bind="hoverListeners"
               @click="emit('collapse')"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -498,7 +415,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               aria-label="返回工具栏"
-              v-bind="hoverBind('back-ink', '返回')"
+              v-bind="hoverListeners"
               @click="mode = 'tools'"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -538,7 +455,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="gm-tb-custom"
                 aria-label="自定义颜色"
-                v-bind="hoverBind('spectrum', '自定义颜色')"
+                v-bind="hoverListeners"
                 @click="mode = 'spectrum'"
               >
                 <span />
@@ -554,7 +471,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               aria-label="返回色板"
-              v-bind="hoverBind('back-spec', '返回色板')"
+              v-bind="hoverListeners"
               @click="mode = 'ink'"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -584,7 +501,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               aria-label="屏幕取色"
-              v-bind="hoverBind('eyedrop', '屏幕取色')"
+              v-bind="hoverListeners"
               @click="pickFromScreen"
             >
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -603,7 +520,7 @@ onBeforeUnmount(() => {
               type="button"
               class="gm-tb-round"
               aria-label="返回工具栏"
-              v-bind="hoverBind('back-brush', '返回')"
+              v-bind="hoverListeners"
               @click="mode = 'tools'"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -621,7 +538,7 @@ onBeforeUnmount(() => {
                 :data-active="activeSizeIdx === idx ? '' : undefined"
                 :aria-checked="activeSizeIdx === idx"
                 :aria-label="`${SIZE_LABELS[idx]} ${sz}`"
-                v-bind="hoverBind(`sz:${idx}`, `${SIZE_LABELS[idx]} · ${sz}`)"
+                v-bind="hoverListeners"
                 @click="pickSizePreset(sz)"
               >
                 <span
@@ -657,29 +574,6 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </MorphBar>
-    </div>
-
-    <!-- Floating rolling Chinese tooltip -->
-    <div
-      v-if="tip"
-      class="gm-tip-anchor"
-      :style="{ transform: `translate3d(${tip.x}px, ${tip.y}px, 0)` }"
-    >
-      <div
-        class="gm-tip"
-        :data-at="tip.at"
-        :data-closing="tipClosing ? '' : undefined"
-        role="tooltip"
-      >
-        <div v-if="tipLeaving" :key="`out-${tipSwap}`" class="gm-tip-face" data-leaving>
-          <span class="gm-tip-label">{{ tipLeaving.label }}</span>
-          <kbd v-if="tipLeaving.hint" class="gm-tip-hint">{{ tipLeaving.hint }}</kbd>
-        </div>
-        <div :key="`in-${tipSwap}`" class="gm-tip-face">
-          <span class="gm-tip-label">{{ tip.label }}</span>
-          <kbd v-if="tip.hint" class="gm-tip-hint">{{ tip.hint }}</kbd>
-        </div>
-      </div>
     </div>
   </div>
 </template>

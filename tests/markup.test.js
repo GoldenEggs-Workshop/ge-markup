@@ -32,6 +32,11 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
     PENS.map((p) => p.id),
     ['pencil', 'pen', 'fineliner', 'highlighter'],
   )
+  assert.deepEqual(
+    PENS.map((p) => p.shortcut),
+    ['1', '2', '3', '4'],
+  )
+  assert.equal(PEN_BY_ID.pencil.defaultOpacity, 1)
   assert.equal(PEN_BY_ID.pencil.texture, 'graphite')
   assert.equal(PEN_BY_ID.fineliner.ignorePressure, true)
   assert.equal(PEN_BY_ID.highlighter.blend, 'multiply')
@@ -320,10 +325,12 @@ test('package contains zero React imports and zero native browser pickers or dia
   assert.equal(/<feTurbulence\b/.test(surfaceSrc), false)
 
   // Toolbar hover styles must be pointer-event driven ([data-hover]) rather than gated by @media (hover: hover),
-  // so iPadOS Apple Pencil Hover works reliably even when primary pointer is coarse touch.
+  // use restrained barrel silk-screen shortcuts (.gm-pen-key), and never pop floating tooltip bubbles (.gm-tip).
   const css = fs.readFileSync(path.join(root, 'styles', 'markup.css'), 'utf8')
   assert.equal(/@media\s*\(\s*hover\s*:\s*hover\s*\)/.test(css), false)
   assert.ok(css.includes("[data-hover='pen']"))
+  assert.ok(css.includes('.gm-pen-key'))
+  assert.equal(css.includes('.gm-tip'), false)
 
   assert.deepEqual(bad, [])
 })

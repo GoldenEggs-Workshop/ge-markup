@@ -138,6 +138,7 @@ let liveDirty = false
 let pencilCarry = 0
 let pencilStampedCount = 0
 let pencilLastMid = null
+let pencilStrokeHasTilt = false
 let pencilFullRedrawLive = false
 let lastRawClientX = 0
 let lastRawClientY = 0
@@ -676,7 +677,8 @@ function renderLiveDom() {
       }
       pencilStampedCount = pointsBuf.length
       if (minX !== Infinity) {
-        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1)
+        const burnish = pencilStrokeHasTilt ? 0.14 : 0.58
+        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1, burnish)
       }
       return
     }
@@ -708,7 +710,8 @@ function renderLiveDom() {
       pencilStampedCount++
     }
     if (minX !== Infinity) {
-      compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1)
+      const burnish = pencilStrokeHasTilt ? 0.14 : 0.58
+      compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1, burnish)
     }
     return
   }
@@ -971,6 +974,7 @@ function onPointerDown(e) {
   pencilCarry = 0
   pencilStampedCount = 0
   pencilLastMid = null
+  pencilStrokeHasTilt = false
   pencilFullRedrawLive = false
   lastRawClientX = e.clientX
   lastRawClientY = e.clientY
@@ -979,6 +983,7 @@ function onPointerDown(e) {
   hiHasMoved = false
   strokeFilter.reset()
   const stylus = extractStylus(e)
+  if (props.tool.pen === 'pencil' && stylus.tilt > 0.02) pencilStrokeHasTilt = true
   if (stylus.hasRealPressure) realPressure = true
   if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
   if (e.pointerType !== 'touch') {
@@ -1075,6 +1080,7 @@ function onPointerMove(e) {
     const ev = samples[i]
     const stylus = extractStylus(ev, e)
     if (stylus.hasRealPressure) realPressure = true
+    if (props.tool.pen === 'pencil' && stylus.tilt > 0.02) pencilStrokeHasTilt = true
     if (stylus.isPen) emitStylusThrottled({ pressure: stylus.pressure, tilt: stylus.tiltDeg, hovering: false })
     const pt = toBoard(ev.clientX, ev.clientY)
 
@@ -1161,7 +1167,8 @@ function endGesture(e) {
       }
       const res = stampRawSegment(buf.rawCtx, pencilLastMid, pointsBuf[pointsBuf.length - 1], opts, pencilCarry)
       if (!res.empty) {
-        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, res.minX, res.minY, res.maxX, res.maxY, 1)
+        const burnish = pencilStrokeHasTilt ? 0.14 : 0.58
+        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, res.minX, res.minY, res.maxX, res.maxY, 1, burnish)
       }
     }
   }
@@ -1174,6 +1181,7 @@ function endGesture(e) {
   pencilCarry = 0
   pencilStampedCount = 0
   pencilLastMid = null
+  pencilStrokeHasTilt = false
   pencilFullRedrawLive = false
   clearLiveDom()
   if (!pts.length) {
