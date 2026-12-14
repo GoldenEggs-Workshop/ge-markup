@@ -29,7 +29,7 @@
 ```json
 {
   "dependencies": {
-    "@goldeneggs/markup": "https://github.com/GoldenEggs-Workshop/ge-markup/archive/refs/tags/v0.3.2.tar.gz"
+    "@goldeneggs/markup": "https://github.com/GoldenEggs-Workshop/ge-markup/archive/refs/tags/v0.3.3.tar.gz"
   }
 }
 ```

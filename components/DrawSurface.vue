@@ -268,7 +268,7 @@ function redrawPencilCanvas() {
     const st = list[i]
     if (!st || st.erase || st.pen !== 'pencil') continue
     const scale = erasingIdSet.has(st.id) ? 0.16 : hoverEraseId === st.id ? 0.42 : 1
-    drawPencilStroke(ctx, st, scale)
+    drawPencilStroke(ctx, st, scale, canvasDpr)
   }
   ctx.globalAlpha = 1
 }
@@ -378,7 +378,7 @@ function renderLiveDom() {
       size,
       opacity: props.tool.opacity ?? preset.defaultOpacity,
       simulatePressure: !realPressure,
-      seed: (Math.round(pointsBuf[0][0] * 3) ^ Math.round(pointsBuf[0][1] * 7)) | 0,
+      dpr: canvasDpr,
     }
     if (pencilFullRedrawLive) {
       pencilFullRedrawLive = false
