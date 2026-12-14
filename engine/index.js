@@ -22,6 +22,7 @@ export {
   rekeyStrokes,
   runPoints,
   segmentsIntersect,
+  strokeAvgTilt,
   strokeHitsSegment,
   strokePath,
 } from './geometry.js'

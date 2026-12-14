@@ -1,13 +1,29 @@
 // Serialize freehand strokes (and optional text notes) to standalone SVG markup.
-import { dotRadius, eraseLayers, pencilEffectiveOpacity, polylinePath, strokePath } from './geometry.js'
+import {
+  dotRadius,
+  eraseLayers,
+  pencilEffectiveOpacity,
+  polylinePath,
+  strokeAvgTilt,
+  strokePath,
+} from './geometry.js'
 import { PEN_BY_ID } from './pens.js'
 
-const GRAPHITE_FILTER_DEF =
-  '<filter id="gm-graphite" x="-4%" y="-4%" width="108%" height="108%" color-interpolation-filters="sRGB">' +
-  '<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="n"/>' +
-  '<feComponentTransfer in="n" result="g"><feFuncA type="discrete" tableValues="0.24 0.54 0.84 1 1"/></feComponentTransfer>' +
-  '<feComposite in="SourceGraphic" in2="g" operator="in"/>' +
-  '</filter>'
+function graphiteFilterDefs() {
+  const box = 'x="-2%" y="-2%" width="104%" height="104%" color-interpolation-filters="sRGB"'
+  return (
+    `<filter id="gm-graphite" ${box}>` +
+    '<feTurbulence type="fractalNoise" baseFrequency="0.68" numOctaves="2" seed="3" result="n"/>' +
+    '<feComponentTransfer in="n" result="g"><feFuncA type="linear" slope="2.6" intercept="-0.55"/></feComponentTransfer>' +
+    '<feComposite in="SourceGraphic" in2="g" operator="in"/>' +
+    '</filter>' +
+    `<filter id="gm-graphite-shade" ${box}>` +
+    '<feTurbulence type="fractalNoise" baseFrequency="0.52" numOctaves="3" seed="7" result="n"/>' +
+    '<feComponentTransfer in="n" result="g"><feFuncA type="linear" slope="3.4" intercept="-1.18"/></feComponentTransfer>' +
+    '<feComposite in="SourceGraphic" in2="g" operator="in"/>' +
+    '</filter>'
+  )
+}
 
 function esc(value) {
   return String(value ?? '')
@@ -20,8 +36,10 @@ function esc(value) {
 function strokeMarkup(stroke) {
   const preset = PEN_BY_ID[stroke.pen] || PEN_BY_ID.pen
   const style = preset.blend === 'multiply' ? ' style="mix-blend-mode:multiply"' : ''
-  const filter = preset.texture === 'graphite' ? ' filter="url(#gm-graphite)"' : ''
-  const opacity = preset.texture === 'graphite' ? pencilEffectiveOpacity(stroke) : (stroke.opacity ?? 1)
+  const isGraphite = preset.texture === 'graphite'
+  const isShading = isGraphite && strokeAvgTilt(stroke) > 0.22
+  const filter = isGraphite ? ` filter="url(#${isShading ? 'gm-graphite-shade' : 'gm-graphite'})"` : ''
+  const opacity = isGraphite ? pencilEffectiveOpacity(stroke) : (stroke.opacity ?? 1)
   const paint = `fill="${esc(stroke.color || '#111111')}" fill-opacity="${opacity}"${style}${filter}`
   const d = strokePath(stroke.pen, stroke.size || 4, stroke.points, true, stroke.shape)
   if (d) return `<path d="${d}" ${paint}/>`
@@ -101,7 +119,7 @@ export function toSvg(strokes, widthOrBoard, heightOrOpts, maybeBackground) {
     .join('')
 
   const hasPencil = list.some((s) => s && !s.erase && s.pen === 'pencil')
-  const defs = hasPencil ? `<defs>${GRAPHITE_FILTER_DEF}</defs>` : ''
+  const defs = hasPencil ? `<defs>${graphiteFilterDefs()}</defs>` : ''
   const texts = includeText ? textMarkup(list, fallbackTextColor) : ''
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${defs}${backgroundMarkup(background, width, height)}${body}${texts}</svg>`
 }

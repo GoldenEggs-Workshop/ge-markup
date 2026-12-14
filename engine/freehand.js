@@ -1,5 +1,5 @@
 // Pure-JS freehand stroke polygon outline generator (adapted from drawesome, MIT).
-// Supports raw [x, y, pressure] and optional [x, y, pressure, tilt] (tilt in 0..1 for pencil shading).
+// Supports [x, y, pressure], [x, y, pressure, tilt], and [x, y, pressure, tilt, azimuth] for pencil shading.
 
 const FAST = 26
 const RESPONSE_DISTANCE = 14
@@ -45,6 +45,14 @@ function disc(cx, cy, r, into) {
   add(ring, into)
 }
 
+function lerpAngle(a, b, f) {
+  if (a == null) return b ?? null
+  if (b == null) return a
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI
+  if (diff < -Math.PI) diff += Math.PI * 2
+  return a + diff * f
+}
+
 function walk(points, streamline, step) {
   const t = 0.15 + (1 - streamline) * 0.85
   const smooth = [points[0]]
@@ -52,11 +60,14 @@ function walk(points, streamline, step) {
     const p = smooth[smooth.length - 1]
     const pTilt = p[3] ?? 0
     const cTilt = points[i][3] ?? 0
+    const pAz = typeof p[4] === 'number' ? p[4] : null
+    const cAz = typeof points[i][4] === 'number' ? points[i][4] : null
     smooth.push([
       p[0] + (points[i][0] - p[0]) * t,
       p[1] + (points[i][1] - p[1]) * t,
       points[i][2],
-      pTilt + (cTilt - pTilt) * 0.35,
+      pTilt + (cTilt - pTilt) * 0.4,
+      lerpAngle(pAz, cAz, 0.4),
     ])
   }
   const speed = [0]
@@ -68,6 +79,7 @@ function walk(points, streamline, step) {
     p: [smooth[0][0], smooth[0][1]],
     pressure: smooth[0][2] >= 0 ? smooth[0][2] : 0.5,
     tilt: smooth[0][3] > 0 ? smooth[0][3] : 0,
+    azimuth: typeof smooth[0][4] === 'number' ? smooth[0][4] : null,
     speed: speed[0],
     along: 0,
   })
@@ -83,10 +95,13 @@ function walk(points, streamline, step) {
       along += step
       const aTilt = a[3] > 0 ? a[3] : 0
       const bTilt = b[3] > 0 ? b[3] : 0
+      const aAz = typeof a[4] === 'number' ? a[4] : null
+      const bAz = typeof b[4] === 'number' ? b[4] : null
       out.push({
         p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f],
         pressure: b[2] >= 0 ? b[2] : 0.5,
         tilt: aTilt + (bTilt - aTilt) * f,
+        azimuth: lerpAngle(aAz, bAz, f),
         speed: speed[i],
         along,
       })
@@ -101,6 +116,7 @@ function walk(points, streamline, step) {
       p: [last[0], last[1]],
       pressure: last[2] >= 0 ? last[2] : 0.5,
       tilt: last[3] > 0 ? last[3] : 0,
+      azimuth: typeof last[4] === 'number' ? last[4] : null,
       speed: speed[speed.length - 1],
       along: tail.along + dist(tail.p, last),
     })
@@ -123,20 +139,24 @@ export function getStroke(raw, options = {}) {
     openAt = 1,
     flatEnds = false,
     tiltSpread = 0,
+    tiltMinSide = 0,
   } = options
 
   if (size <= 0 || !raw || raw.length === 0) return []
   const nib = size / 2
   const rings = []
-  const step = Math.max(0.6, Math.min(3, nib / 3))
+  // Keep vertex count lean for long strokes on mobile/iPad while preserving smooth curves.
+  const step = Math.max(2.2, Math.min(5, nib * 0.7))
   const pts = walk(raw, streamline, step)
 
   if (pts.length === 1) {
+    const tilt = Math.max(0, Math.min(1, pts[0].tilt || 0))
+    const effThin = thinning * (1 - tilt * 0.65)
     const open = simulatePressure
-      ? 1 - thinning + thinning * easing(Math.max(0, Math.min(1, openAt)))
-      : 1 - thinning + thinning * easing(Math.max(0, Math.min(1, pts[0].pressure)))
-    const tiltFactor = tiltSpread > 0 ? 1 + (pts[0].tilt || 0) * tiltSpread : 1
-    const r = (taperStart > 0 ? nib * TAPER_FLOOR : nib * open) * tiltFactor
+      ? 1 - effThin + effThin * easing(Math.max(0, Math.min(1, openAt)))
+      : 1 - effThin + effThin * easing(Math.max(0, Math.min(1, pts[0].pressure)))
+    const sideBoost = tiltSpread > 0 && tilt > 0 ? Math.max(nib * tiltSpread, tiltMinSide) * Math.pow(tilt, 1.1) : 0
+    const r = (taperStart > 0 ? nib * TAPER_FLOOR : nib * open) + sideBoost
     disc(pts[0].p[0], pts[0].p[1], Math.max(MIN_RADIUS, r), rings)
     return rings
   }
@@ -181,8 +201,27 @@ export function getStroke(raw, options = {}) {
       pressure = pts[i].pressure
     }
     const shaped = easing(Math.max(0, Math.min(1, pressure)))
-    const tiltFactor = tiltSpread > 0 ? 1 + (pts[i].tilt || 0) * tiltSpread : 1
-    let r = nib * (1 - bite + bite * shaped) * scale * pulse(pts[i].along) * tiltFactor
+    const tilt = Math.max(0, Math.min(1, pts[i].tilt || 0))
+    const effBite = bite * (1 - tilt * 0.65)
+    let r = nib * (1 - effBite + effBite * shaped)
+    if (tiltSpread > 0 && tilt > 0) {
+      let dirFactor = 1
+      if (pts[i].azimuth !== null) {
+        const span = Math.max(2, Math.round(Math.max(nib, 3) / step))
+        const prev = pts[Math.max(0, i - span)]
+        const next = pts[Math.min(pts.length - 1, i + span)]
+        const dx = next.p[0] - prev.p[0]
+        const dy = next.p[1] - prev.p[1]
+        if (Math.hypot(dx, dy) > 0.2) {
+          // Broadest when sweeping perpendicular to the pencil barrel, narrower when dragging along the barrel.
+          const sinDiff = Math.abs(Math.sin(Math.atan2(dy, dx) - pts[i].azimuth))
+          dirFactor = 0.42 + 0.58 * sinDiff
+        }
+      }
+      const sideBoost = Math.max(nib * tiltSpread, tiltMinSide) * Math.pow(tilt, 1.1) * dirFactor
+      r += sideBoost
+    }
+    r *= scale * pulse(pts[i].along)
     if (nibContrast > 0) {
       const span = Math.max(2, Math.round(nib / step))
       const prev = pts[Math.max(0, i - span)]
@@ -260,7 +299,7 @@ export function getStroke(raw, options = {}) {
     const turn = Math.abs(Math.atan2(dy / l, dx / l) - Math.atan2(dyPrev / lPrev, dxPrev / lPrev))
     const bend = Math.min(turn, Math.PI * 2 - turn)
     const cap = i === 0 && !flatEnds
-    if (cap || (i > 0 && Math.max(r0, r1) * bend > 0.12) || Math.abs(r1 - r0) > 0.4) {
+    if (cap || (i > 0 && Math.max(r0, r1) * bend > 0.28) || Math.abs(r1 - r0) > 0.7) {
       disc(x0, y0, r0, rings)
     }
   }

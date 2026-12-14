@@ -10,12 +10,12 @@ defineProps({
 
 const W = 30
 const H = 88
-const APEX = 4
+const APEX = 5
 const SHOULDER = 31
 const BAND_TOP = 32.6
 const BASE = SHOULDER + 2.6
 const FLARE = SHOULDER - 1
-const CUT = 17.2
+const CUT = 17.6
 const GRAPHITE = `M15 ${APEX} ${15 + (10 * (CUT - APEX)) / (FLARE - APEX)} ${CUT}H${15 - (10 * (CUT - APEX)) / (FLARE - APEX)}Z`
 
 const uid = `ti${Math.random().toString(36).slice(2, 9)}`
@@ -105,25 +105,31 @@ const g = {
       <path :d="`M11.6 ${BAND_TOP} 15 ${APEX} 18.4 ${BAND_TOP}Z`" fill="#f2e4c5" />
       <path :d="`M18.4 ${BAND_TOP} 15 ${APEX} 25 ${FLARE}V${BAND_TOP}Z`" fill="#e1c79c" />
       <path :d="GRAPHITE" :fill="color" />
-      <path :d="`M10.6 17.2 15 ${APEX} 13.17 17.2Z`" fill="rgba(0,0,0,0.04)" />
+      <path :d="`M10.6 ${CUT} 15 ${APEX} 13.17 ${CUT}Z`" fill="rgba(0,0,0,0.04)" />
       <path :d="`M13.17 ${CUT} 15 ${APEX} 16.83 ${CUT}Z`" fill="rgba(255,255,255,0.06)" />
-      <path :d="`M16.83 17.2 15 ${APEX} 19.4 17.2Z`" fill="rgba(0,0,0,0.09)" />
+      <path :d="`M16.83 ${CUT} 15 ${APEX} 19.4 ${CUT}Z`" fill="rgba(0,0,0,0.09)" />
       <path :d="GRAPHITE" fill="none" stroke="rgba(0,0,0,0.1)" stroke-width="0.4" />
     </template>
 
-    <!-- 2. Studio Fineliner (precision technical needle tip) -->
+    <!-- 2. Studio Fineliner (stepped metal collar + short steel needle tube + tiny fiber nib at very top) -->
     <template v-else-if="id === 'fineliner'">
       <path :d="`M5 ${SHOULDER + 1.5}a1.5 1.5 0 0 1 1.5-1.5h17a1.5 1.5 0 0 1 1.5 1.5V${H}H5Z`" :fill="`url(#${g.barrel})`" />
       <path :d="`M5 ${BAND_TOP}h20v5H5Z`" :fill="color" />
       <path :d="`M5 ${BAND_TOP}h20v5H5Z`" :fill="`url(#${g.tipShade})`" />
       <path :d="`M5.3 ${BAND_TOP + 0.3}h19.4v4.4H5.3Z`" fill="none" stroke="rgba(0,0,0,0.1)" stroke-width="0.4" />
-      <path :d="`M13.75 24V${APEX + 1.25}a1.25 1.25 0 0 1 2.5 0V24Z`" :fill="color" />
-      <path :d="`M13.75 24V${APEX + 1.25}a1.25 1.25 0 0 1 2.5 0V24Z`" :fill="`url(#${g.tipShade})`" />
-      <path :d="`M13.75 24V${APEX + 1.25}a1.25 1.25 0 0 1 2.5 0V24Z`" fill="none" stroke="rgba(0,0,0,0.1)" stroke-width="0.4" />
-      <path d="M11.6 24h6.8l1 3.4h-8.8Z" fill="#57534e" />
-      <path d="M11.6 24h6.8l1 3.4h-8.8Z" :fill="`url(#${g.tipShade})`" />
-      <path :d="`M5 ${BASE}V${FLARE}L10.4 27h9.2L25 ${FLARE}V${BASE}Z`" fill="var(--tool-collar)" />
-      <path :d="`M5 ${BASE}V${FLARE}L10.4 27h9.2L25 ${FLARE}V${BASE}Z`" :fill="`url(#${g.tipShade})`" />
+      <!-- Dark stepped grip collar -->
+      <path :d="`M5 ${BASE}V${FLARE}L9.6 25.5h10.8L25 ${FLARE}V${BASE}Z`" fill="var(--tool-collar)" />
+      <path :d="`M5 ${BASE}V${FLARE}L9.6 25.5h10.8L25 ${FLARE}V${BASE}Z`" :fill="`url(#${g.tipShade})`" />
+      <!-- Metallic stepped cone -->
+      <path d="M10.4 25.5l1.4-4.5h6.4l1.4 4.5Z" :fill="`url(#${g.metal})`" />
+      <path d="M10.4 25.5l1.4-4.5h6.4l1.4 4.5Z" :fill="`url(#${g.tipShade})`" />
+      <!-- Short metallic needle sleeve -->
+      <path d="M13.5 21V14.2h3V21Z" :fill="`url(#${g.metal})`" />
+      <path d="M13.5 21V14.2h3V21Z" :fill="`url(#${g.tipShade})`" />
+      <path d="M13.5 14.2h3" stroke="rgba(0,0,0,0.22)" stroke-width="0.45" />
+      <!-- Tiny micro ink nib protruding just at the top -->
+      <path d="M14.1 14.2v-2.7a0.9 0.9 0 0 1 1.8 0v2.7Z" :fill="color" />
+      <path d="M14.1 14.2v-2.7a0.9 0.9 0 0 1 1.8 0v2.7Z" :fill="`url(#${g.tipShade})`" />
     </template>
 
     <!-- 3. Studio Highlighter (chisel tip) -->
@@ -132,20 +138,23 @@ const g = {
       <path :d="`M5 ${BAND_TOP}h20v5H5Z`" :fill="color" />
       <path :d="`M5 ${BAND_TOP}h20v5H5Z`" :fill="`url(#${g.tipShade})`" />
       <path :d="`M5.3 ${BAND_TOP + 0.3}h19.4v4.4H5.3Z`" fill="none" stroke="rgba(0,0,0,0.1)" stroke-width="0.4" />
-      <path d="M8.4 24V12.6a1.2 1.2 0 0 1 .8-1.1l11.2-4.1a1.2 1.2 0 0 1 1.2 1.1V24Z" :fill="color" />
-      <path d="M8.4 24V12.6a1.2 1.2 0 0 1 .8-1.1l11.2-4.1a1.2 1.2 0 0 1 1.2 1.1V24Z" :fill="`url(#${g.tipShade})`" />
+      <path d="M8.4 24V13a1.2 1.2 0 0 1 .8-1.1l11.2-3.9a1.2 1.2 0 0 1 1.2 1.1V24Z" :fill="color" />
+      <path d="M8.4 24V13a1.2 1.2 0 0 1 .8-1.1l11.2-3.9a1.2 1.2 0 0 1 1.2 1.1V24Z" :fill="`url(#${g.tipShade})`" />
       <path :d="`M5 ${BASE}V${FLARE}L8.2 22h13.6L25 ${FLARE}V${BASE}Z`" fill="var(--tool-collar)" />
       <path :d="`M5 ${BASE}V${FLARE}L8.2 22h13.6L25 ${FLARE}V${BASE}Z`" :fill="`url(#${g.tipShade})`" />
     </template>
 
-    <!-- 4. Studio Eraser (pink rubber + metallic ferrule) -->
+    <!-- 4. Studio Eraser (compact stubby pink rubber + sleek metal ferrule + studio sleeve) -->
     <template v-else-if="id === 'eraser'">
-      <path :d="`M5 ${SHOULDER + 5.5}a1.5 1.5 0 0 1 1.5-1.5h17a1.5 1.5 0 0 1 1.5 1.5V${H}H5Z`" :fill="`url(#${g.barrel})`" />
-      <path :d="`M6.8 ${APEX + 5}a4.8 4.8 0 0 1 4.8-4.8h6.8a4.8 4.8 0 0 1 4.8 4.8V${SHOULDER + 3}H6.8Z`" :fill="`url(#${g.rubber})`" />
-      <path :d="`M6.8 ${APEX + 5}a4.8 4.8 0 0 1 4.8-4.8h6.8a4.8 4.8 0 0 1 4.8 4.8V${SHOULDER + 3}H6.8Z`" :fill="`url(#${g.tipShade})`" />
-      <path :d="`M5 ${SHOULDER - 2}h20v8.4H5Z`" :fill="`url(#${g.metal})`" />
-      <path :d="`M5 ${SHOULDER - 2}h20v8.4H5Z`" :fill="`url(#${g.tipShade})`" />
-      <path :d="`M5 ${SHOULDER - 2}h20v0.9H5Z`" fill="rgba(0,0,0,0.14)" />
+      <path :d="`M5 ${SHOULDER + 1.5}a1.5 1.5 0 0 1 1.5-1.5h17a1.5 1.5 0 0 1 1.5 1.5V${H}H5Z`" :fill="`url(#${g.barrel})`" />
+      <!-- Compact exposed pink rubber (only 11px tall, cleanly proportioned) -->
+      <path d="M6.4 17a4.2 4.2 0 0 1 4.2-4.2h8.8a4.2 4.2 0 0 1 4.2 4.2v7.2H6.4Z" :fill="`url(#${g.rubber})`" />
+      <path d="M6.4 17a4.2 4.2 0 0 1 4.2-4.2h8.8a4.2 4.2 0 0 1 4.2 4.2v7.2H6.4Z" :fill="`url(#${g.tipShade})`" />
+      <!-- Compact metallic collar/ferrule -->
+      <path d="M5 23.6h20v8.2H5Z" :fill="`url(#${g.metal})`" />
+      <path d="M5 23.6h20v8.2H5Z" :fill="`url(#${g.tipShade})`" />
+      <path d="M5 23.6h20v0.8H5Z" fill="rgba(0,0,0,0.16)" />
+      <path d="M5 31h20v0.8H5Z" fill="rgba(0,0,0,0.12)" />
     </template>
 
     <!-- 5. Studio Pen (tapered tip + collar + color band) -->

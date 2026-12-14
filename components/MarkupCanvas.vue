@@ -404,6 +404,8 @@ const liveSvgPaths = computed(() => {
 })
 
 const hitEntries = computed(() => {
+  // Disable passive stroke attribution hit-testing while actively sketching/erasing (keeps Apple Pencil 120fps).
+  if (props.editing) return []
   void props.layoutKey
   const out = []
   for (const layer of props.layers || []) {
@@ -573,8 +575,8 @@ const staticTool = { kind: 'pen', pen: 'pen', color: LIGHT_INK, size: 4, opacity
     <!-- Real-time collaborator cursors -->
     <PeerCursors :peers="peers" :board="board" :scale="scale" />
 
-    <!-- Hover stroke attribution pill + causal halo -->
-    <StrokeAuthorPill :entries="hitEntries" :host-el="layersEl" :board="board" :scale="scale" />
+    <!-- Hover stroke attribution pill + causal halo (active in passive reading mode) -->
+    <StrokeAuthorPill v-if="!editing" :entries="hitEntries" :host-el="layersEl" :board="board" :scale="scale" />
 
     <!-- Floating studio dock (teleported to body so overflow:hidden containers never clip it) -->
     <Teleport to="body">

@@ -152,29 +152,21 @@ function onToolClick(id) {
   emit('select', id)
 }
 
-// Pointer-type-aware hover engine: works natively with iPadOS Apple Pencil Hover (where @media (hover: hover) is false)
-// and desktop mouse, while ignoring finger touch events so iOS never leaves sticky hover states.
-const hoveredId = ref('')
-const hoverKind = ref('') // '' | 'pen' | 'mouse'
-const hoverTilt = ref(0)
+// Direct-DOM pointer-type-aware hover engine:
+// Works natively with iPadOS Apple Pencil Hover (where @media (hover: hover) is false) and desktop mouse,
+// triggers ZERO Vue re-renders at 120Hz, and ignores finger touch events so iOS never sticks hover states.
+let hoveredEl = null
 
-function clearHover(id = '') {
-  if (id && hoveredId.value !== id) return
-  hoveredId.value = ''
-  hoverKind.value = ''
-  hoverTilt.value = 0
-}
-
-function updatePenTilt(e) {
-  if (e.pointerType !== 'pen' || !e.currentTarget) {
-    hoverTilt.value = 0
+function clearHover(target = null) {
+  if (target) {
+    target.removeAttribute('data-hover')
+    if (hoveredEl === target) hoveredEl = null
     return
   }
-  const r = e.currentTarget.getBoundingClientRect()
-  const relX = r.width > 0 ? ((e.clientX - r.left) / r.width) * 2 - 1 : 0
-  const stylusBias = typeof e.tiltX === 'number' ? Math.max(-1, Math.min(1, e.tiltX / 28)) : 0
-  const deg = Math.max(-3.6, Math.min(3.6, relX * 2.1 + stylusBias * 1.5))
-  hoverTilt.value = Math.round(deg * 100) / 100
+  if (hoveredEl) {
+    hoveredEl.removeAttribute('data-hover')
+    hoveredEl = null
+  }
 }
 
 // Smooth 3D rolling Chinese tooltip (adapted from drawesome Tooltip, MIT)
@@ -241,42 +233,31 @@ function hideTip(immediate = false) {
   else leaveTimer = setTimeout(go, 120)
 }
 
-function hoverBind(id, label = '', hint = '', { tilt = false } = {}) {
-  const activeHover = hoveredId.value === id ? hoverKind.value : undefined
-  const out = {
-    'data-hover': activeHover,
+function hoverBind(_id, label = '', hint = '') {
+  return {
     onPointerenter: (e) => {
       if (e.pointerType === 'touch') return
-      if (!e.currentTarget?.disabled) {
-        hoveredId.value = id
-        hoverKind.value = e.pointerType === 'pen' ? 'pen' : 'mouse'
-        if (tilt) updatePenTilt(e)
+      const el = e.currentTarget
+      if (hoveredEl && hoveredEl !== el) hoveredEl.removeAttribute('data-hover')
+      if (el && !el.disabled) {
+        el.setAttribute('data-hover', e.pointerType === 'pen' ? 'pen' : 'mouse')
+        hoveredEl = el
       }
-      if (label) showTip(e.currentTarget, label, hint, e.pointerType)
+      if (label) showTip(el, label, hint, e.pointerType)
     },
-    onPointermove: (e) => {
-      if (e.pointerType === 'touch') return
-      if (!e.currentTarget?.disabled) {
-        hoveredId.value = id
-        hoverKind.value = e.pointerType === 'pen' ? 'pen' : 'mouse'
-        if (tilt) updatePenTilt(e)
-      }
-    },
-    onPointerleave: () => {
-      clearHover(id)
+    onPointerleave: (e) => {
+      clearHover(e.currentTarget)
       if (label) hideTip(false)
     },
-    onPointercancel: () => {
-      clearHover(id)
+    onPointercancel: (e) => {
+      clearHover(e.currentTarget)
       if (label) hideTip(true)
     },
     onPointerdown: (e) => {
-      if (e.pointerType === 'touch') clearHover(id)
+      if (e.pointerType === 'touch') clearHover(e.currentTarget)
       if (label) hideTip(true)
     },
   }
-  if (tilt && activeHover === 'pen') out.style = { '--gm-hover-tilt': `${hoverTilt.value}deg` }
-  return out
 }
 
 function onExpandHover({ el, pointerType }) {
@@ -287,7 +268,10 @@ function onExpandLeave(immediate = false) {
   hideTip(Boolean(immediate))
 }
 
-onBeforeUnmount(clearTipTimers)
+onBeforeUnmount(() => {
+  clearHover()
+  clearTipTimers()
+})
 </script>
 
 <template>
@@ -384,7 +368,7 @@ onBeforeUnmount(clearTipTimers)
             :data-active="!textMode && tool.active === p.id ? '' : undefined"
             :aria-label="p.name"
             :aria-pressed="!textMode && tool.active === p.id"
-            v-bind="hoverBind(`pen:${p.id}`, p.name, p.key.toUpperCase(), { tilt: true })"
+            v-bind="hoverBind(`pen:${p.id}`, p.name, p.key.toUpperCase())"
             @click="onToolClick(p.id)"
           >
             <PenIcon
@@ -401,7 +385,7 @@ onBeforeUnmount(clearTipTimers)
             :data-active="isEraser ? '' : undefined"
             aria-label="整条擦除"
             :aria-pressed="isEraser"
-            v-bind="hoverBind('pen:eraser', '整条擦除', 'E', { tilt: true })"
+            v-bind="hoverBind('pen:eraser', '整条擦除', 'E')"
             @click="onToolClick('eraser')"
           >
             <PenIcon

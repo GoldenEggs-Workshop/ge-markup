@@ -44,11 +44,18 @@ export function strokePath(pen, size, points, isComplete = true, shape = undefin
   return getSvgPathFromStroke(outline)
 }
 
+export function strokeAvgTilt(stroke) {
+  const pts = stroke?.points
+  if (!Array.isArray(pts) || !pts.length) return 0
+  let sum = 0
+  for (let i = 0; i < pts.length; i++) sum += pts[i][3] || 0
+  return sum / pts.length
+}
+
 // Compute effective opacity for graphite pencil strokes based on average stylus pressure & tilt shading.
 export function pencilEffectiveOpacity(stroke) {
-  const base = stroke?.opacity ?? 0.85
+  const base = stroke?.opacity ?? 0.9
   if (!stroke || stroke.pen !== 'pencil' || !stroke.points?.length) return base
-  if (stroke.shape?.simulatePressure !== false) return base
   let pSum = 0
   let tSum = 0
   for (let i = 0; i < stroke.points.length; i++) {
@@ -56,10 +63,13 @@ export function pencilEffectiveOpacity(stroke) {
     tSum += stroke.points[i][3] ?? 0
   }
   const avgP = pSum / stroke.points.length
-  const avgT = tSum / stroke.points.length
-  const pressureScale = 0.42 + Math.min(1, Math.max(0, avgP)) * 0.68
-  const tiltSoften = 1 - Math.min(1, Math.max(0, avgT)) * 0.36
-  return Math.max(0.18, Math.min(1, base * pressureScale * tiltSoften))
+  const avgT = Math.min(1, Math.max(0, tSum / stroke.points.length))
+  // If no hardware pressure AND no tilt (pure mouse), keep base opacity.
+  if (stroke.shape?.simulatePressure !== false && avgT <= 0.01) return base
+  const pressureScale =
+    stroke.shape?.simulatePressure === false ? 0.45 + Math.min(1, Math.max(0, avgP)) * 0.6 : 1
+  const tiltSoften = 1 - avgT * 0.48
+  return Math.max(0.22, Math.min(1, base * pressureScale * tiltSoften))
 }
 
 export function dotRadius(size) {

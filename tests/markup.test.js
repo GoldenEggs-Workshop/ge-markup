@@ -82,39 +82,56 @@ test('four distinct pens cover graphite tilt pencil, pressure pen, uniform finel
   )
   assert.equal(lightFine, heavyFine)
 
-  // Pencil tilt widens stroke and softens graphite density
+  // Pencil tilt dramatically widens stroke even under light shading pressure and supports azimuth anisotropy
   const uprightPencil = strokePath(
     'pencil',
-    4,
+    3,
     [
-      [0, 0, 0.6, 0],
-      [40, 0, 0.6, 0],
-      [80, 0, 0.6, 0],
+      [0, 50, 0.25, 0],
+      [40, 50, 0.25, 0],
+      [80, 50, 0.25, 0],
     ],
     true,
     { simulatePressure: false },
   )
-  const tiltedPencil = strokePath(
+  const tiltedPerp = strokePath(
     'pencil',
-    4,
+    3,
     [
-      [0, 0, 0.6, 0.9],
-      [40, 0, 0.6, 0.9],
-      [80, 0, 0.6, 0.9],
+      [0, 50, 0.25, 0.9, Math.PI / 2],
+      [40, 50, 0.25, 0.9, Math.PI / 2],
+      [80, 50, 0.25, 0.9, Math.PI / 2],
     ],
     true,
     { simulatePressure: false },
   )
-  assert.notEqual(uprightPencil, tiltedPencil)
+  const tiltedParallel = strokePath(
+    'pencil',
+    3,
+    [
+      [0, 50, 0.25, 0.9, 0],
+      [40, 50, 0.25, 0.9, 0],
+      [80, 50, 0.25, 0.9, 0],
+    ],
+    true,
+    { simulatePressure: false },
+  )
+  const ySpan = (pathStr) => {
+    const ys = [...pathStr.matchAll(/,(-?\d+(?:\.\d+)?)/g)].map((m) => Number(m[1]))
+    return Math.max(...ys) - Math.min(...ys)
+  }
+  assert.ok(ySpan(tiltedPerp) > ySpan(uprightPencil) * 4, 'tilted pencil should widen dramatically (>4x upright)')
+  assert.ok(ySpan(tiltedPerp) > ySpan(tiltedParallel) * 1.4, 'perpendicular shading should be wider than parallel drag')
+
   const opUpright = pencilEffectiveOpacity({
     pen: 'pencil',
-    opacity: 0.85,
+    opacity: 0.9,
     shape: { simulatePressure: false },
     points: [[0, 0, 0.8, 0]],
   })
   const opTilted = pencilEffectiveOpacity({
     pen: 'pencil',
-    opacity: 0.85,
+    opacity: 0.9,
     shape: { simulatePressure: false },
     points: [[0, 0, 0.8, 0.9]],
   })
@@ -227,6 +244,10 @@ test('package contains zero React imports and zero native browser pickers or dia
       if (/(?<![.\w])(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(src)) bad.push(`${d}/${file}:native-dialog`)
     }
   }
+  // Live DrawSurface must NOT use slow CPU SVG <feTurbulence> filters (uses GPU-cached procedural tile patterns instead).
+  const surfaceSrc = fs.readFileSync(path.join(root, 'components', 'DrawSurface.vue'), 'utf8')
+  assert.equal(/<feTurbulence\b/.test(surfaceSrc), false)
+
   // Toolbar hover styles must be pointer-event driven ([data-hover]) rather than gated by @media (hover: hover),
   // so iPadOS Apple Pencil Hover works reliably even when primary pointer is coarse touch.
   const css = fs.readFileSync(path.join(root, 'styles', 'markup.css'), 'utf8')
