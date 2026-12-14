@@ -378,6 +378,7 @@ function renderLiveDom() {
       size,
       opacity: props.tool.opacity ?? preset.defaultOpacity,
       simulatePressure: !realPressure,
+      seed: (Math.round(pointsBuf[0][0] * 3) ^ Math.round(pointsBuf[0][1] * 7)) | 0,
     }
     if (pencilFullRedrawLive) {
       pencilFullRedrawLive = false
