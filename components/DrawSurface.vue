@@ -14,7 +14,12 @@ import {
 } from '../engine/index.js'
 import { isPaleHex } from '../utils/colors.js'
 import { createStrokeFilter } from '../utils/oneEuro.js'
-import { drawPencilStroke, safeCanvasDpr, stampPencilSegment } from '../utils/pencilCanvas.js'
+import {
+  compositeGrainRect,
+  drawPencilStrokeBuffered,
+  safeCanvasDpr,
+  stampRawSegment,
+} from '../utils/pencilCanvas.js'
 
 const props = defineProps({
   strokes: { type: Array, default: () => [] },
@@ -36,6 +41,7 @@ const TILT_FULL_DEG = 72
 
 const uid = `gm${Math.random().toString(36).slice(2, 9)}`
 const pencilCanvasEl = ref(null)
+const livePencilCanvasEl = ref(null)
 const svgEl = ref(null)
 const livePathEl = ref(null)
 const liveDotEl = ref(null)
@@ -43,6 +49,8 @@ const cursorGroupEl = ref(null)
 const cursorTransformEl = ref(null)
 const cursorOuterEl = ref(null)
 const cursorInnerEl = ref(null)
+const cursorHiOuterEl = ref(null)
+const cursorHiInnerEl = ref(null)
 const cursorCrossOuterEl = ref(null)
 const cursorCrossInnerEl = ref(null)
 
@@ -128,6 +136,10 @@ let cachedMetric = null
 let canvasDpr = 1
 let canvasW = 0
 let canvasH = 0
+let rawPencilCanvas = null
+let rawPencilCtx = null
+let renderedPencils = [] // [{ id, color }] currently painted on main pencil canvas (O(1) incremental commits!)
+let renderedTheme = ''
 const strokeFilter = createStrokeFilter({ minCutoff: 1.8, beta: 0.015, dCutoff: 2.5 })
 
 function refreshMetric() {
@@ -244,40 +256,115 @@ function makePoint(x, y, stylus) {
   return [x, y, stylus.pressure]
 }
 
-// High-DPI Canvas 2D pencil layer management (authentic granular 2B graphite + 120fps O(1) incremental stamping)
-function getPencilCtx() {
-  const canvas = pencilCanvasEl.value
+// Continuous two-buffer High-DPI Canvas 2D pencil layer (zero segment-boundary banding, 120fps!)
+function ensurePencilBuffers() {
+  const main = pencilCanvasEl.value
+  const live = livePencilCanvasEl.value
   const w = Math.max(1, Math.round(props.board?.w || 0))
   const h = Math.max(1, Math.round(props.board?.h || 0))
-  if (!canvas || !w || !h) return null
+  if (!main || !live || !w || !h) return null
   const dpr = safeCanvasDpr(w, h)
   const bw = Math.round(w * dpr)
   const bh = Math.round(h * dpr)
-  if (canvas.width !== bw || canvas.height !== bh || canvasDpr !== dpr || canvasW !== w || canvasH !== h) {
-    canvas.width = bw
-    canvas.height = bh
+  if (!rawPencilCanvas && typeof document !== 'undefined') {
+    rawPencilCanvas = document.createElement('canvas')
+    rawPencilCtx = rawPencilCanvas.getContext('2d')
+  }
+  if (!rawPencilCanvas || !rawPencilCtx) return null
+  if (
+    main.width !== bw ||
+    main.height !== bh ||
+    live.width !== bw ||
+    live.height !== bh ||
+    rawPencilCanvas.width !== bw ||
+    rawPencilCanvas.height !== bh ||
+    canvasDpr !== dpr ||
+    canvasW !== w ||
+    canvasH !== h
+  ) {
+    main.width = bw
+    main.height = bh
+    live.width = bw
+    live.height = bh
+    rawPencilCanvas.width = bw
+    rawPencilCanvas.height = bh
     canvasDpr = dpr
     canvasW = w
     canvasH = h
   }
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  return ctx
+  const mainCtx = main.getContext('2d')
+  const liveCtx = live.getContext('2d')
+  if (!mainCtx || !liveCtx) return null
+  mainCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  rawPencilCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  return { main, mainCtx, live, liveCtx, raw: rawPencilCanvas, rawCtx: rawPencilCtx }
+}
+
+function clearLivePencilBuffers() {
+  const buf = ensurePencilBuffers()
+  if (!buf) return
+  buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
+  buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
 }
 
 function redrawPencilCanvas() {
-  const ctx = getPencilCtx()
-  if (!ctx) return
-  ctx.clearRect(0, 0, canvasW, canvasH)
+  const buf = ensurePencilBuffers()
+  if (!buf) return
+  buf.mainCtx.clearRect(0, 0, canvasW, canvasH)
+  buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
   const list = Array.isArray(props.strokes) ? props.strokes : []
+  const nextRendered = []
   for (let i = 0; i < list.length; i++) {
     const st = list[i]
     if (!st || st.erase || st.pen !== 'pencil') continue
     const scale = erasingIdSet.has(st.id) ? 0.16 : hoverEraseId === st.id ? 0.42 : 1
-    drawPencilStroke(ctx, st, scale, canvasDpr)
+    drawPencilStrokeBuffered(buf.raw, buf.rawCtx, buf.live, buf.liveCtx, buf.mainCtx, canvasDpr, canvasW, canvasH, st, scale)
+    nextRendered.push({ id: st.id, color: st.color || '#111111' })
   }
-  ctx.globalAlpha = 1
+  buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
+  buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
+  buf.mainCtx.globalAlpha = 1
+  renderedPencils = nextRendered
+  renderedTheme = props.theme
+}
+
+// O(1) incremental sync: skips redraw completely after our own live blit and appends new strokes without clearing!
+function syncPencilCanvas() {
+  const w = Math.max(1, Math.round(props.board?.w || 0))
+  const h = Math.max(1, Math.round(props.board?.h || 0))
+  if (w !== canvasW || h !== canvasH || props.theme !== renderedTheme || erasingIdSet.size || hoverEraseId !== null) {
+    redrawPencilCanvas()
+    return
+  }
+  const list = Array.isArray(props.strokes) ? props.strokes : []
+  const next = []
+  for (let i = 0; i < list.length; i++) {
+    const st = list[i]
+    if (st && !st.erase && st.pen === 'pencil') next.push(st)
+  }
+  if (next.length < renderedPencils.length) {
+    redrawPencilCanvas()
+    return
+  }
+  for (let i = 0; i < renderedPencils.length; i++) {
+    const cur = renderedPencils[i]
+    const n = next[i]
+    if (cur.id !== n.id || cur.color !== (n.color || '#111111')) {
+      redrawPencilCanvas()
+      return
+    }
+  }
+  if (next.length === renderedPencils.length) return // 0.00ms! Already painted on main canvas!
+  const buf = ensurePencilBuffers()
+  if (!buf) return
+  for (let i = renderedPencils.length; i < next.length; i++) {
+    const st = next[i]
+    drawPencilStrokeBuffered(buf.raw, buf.rawCtx, buf.live, buf.liveCtx, buf.mainCtx, canvasDpr, canvasW, canvasH, st, 1)
+    renderedPencils.push({ id: st.id, color: st.color || '#111111' })
+  }
+  buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
+  buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
 }
 
 function hasPencilId(id) {
@@ -320,14 +407,53 @@ function updateCursorDom(x, y, visible, tilt = 0, azimuth = null) {
     cursorVisible = true
   }
 
+  const isHighlighter = props.tool.kind === 'pen' && props.tool.pen === 'highlighter'
+
+  if (isHighlighter) {
+    // Chisel rounded-rectangle cursor for highlighter (圆角四边形荧光笔头)
+    const h = Math.max(10, props.tool.size || 26)
+    const w = Math.max(5.5, Math.round(h * 0.34))
+    const rx = Math.min(3.5, w * 0.42).toFixed(1)
+    const xStr = (-w / 2).toFixed(1)
+    const yStr = (-h / 2).toFixed(1)
+    const wStr = w.toFixed(1)
+    const hStr = h.toFixed(1)
+    cursorTransformEl.value?.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(-16)`)
+    if (cursorOuterEl.value) cursorOuterEl.value.style.display = 'none'
+    if (cursorInnerEl.value) cursorInnerEl.value.style.display = 'none'
+    if (cursorHiOuterEl.value) {
+      cursorHiOuterEl.value.style.display = ''
+      cursorHiOuterEl.value.setAttribute('x', xStr)
+      cursorHiOuterEl.value.setAttribute('y', yStr)
+      cursorHiOuterEl.value.setAttribute('width', wStr)
+      cursorHiOuterEl.value.setAttribute('height', hStr)
+      cursorHiOuterEl.value.setAttribute('rx', rx)
+    }
+    if (cursorHiInnerEl.value) {
+      cursorHiInnerEl.value.style.display = ''
+      cursorHiInnerEl.value.setAttribute('x', xStr)
+      cursorHiInnerEl.value.setAttribute('y', yStr)
+      cursorHiInnerEl.value.setAttribute('width', wStr)
+      cursorHiInnerEl.value.setAttribute('height', hStr)
+      cursorHiInnerEl.value.setAttribute('rx', rx)
+      cursorHiInnerEl.value.setAttribute('fill', props.tool.color || '#fff01f')
+    }
+    return
+  }
+
+  if (cursorHiOuterEl.value) cursorHiOuterEl.value.style.display = 'none'
+  if (cursorHiInnerEl.value) cursorHiInnerEl.value.style.display = 'none'
+  if (cursorOuterEl.value) cursorOuterEl.value.style.display = ''
+  if (cursorInnerEl.value) cursorInnerEl.value.style.display = ''
+
   let rx = Math.max((props.tool.size || 5) / 2, 3.5)
   let ry = rx
   let deg = 0
   let tilted = false
   if (props.tool.kind === 'pen' && props.tool.pen === 'pencil' && tilt > 0.02) {
     const sz = props.tool.size || 3
-    rx = Math.max(sz * 3.4, 15) * (0.38 + tilt * 0.92) * 0.5
-    ry = Math.max(sz * 1.15, 4.4) * (0.72 + tilt * 0.42) * 0.5
+    rx = Math.max(sz * 2.6, 10) * (0.45 + tilt * 0.95)
+    ry = Math.max(sz * 1.15, 4.6) * (0.68 + tilt * 0.48)
     deg = azimuth !== null ? Math.round((azimuth * 180) / Math.PI) : 0
     tilted = true
   }
@@ -376,48 +502,70 @@ function renderLiveDom() {
   const size = props.tool.size || preset.defaultSize
   const color = props.tool.color || '#111111'
 
-  // Pencil renders incrementally in O(1) on the Canvas 2D micro-graphite particle engine!
+  // Pencil renders continuously onto offscreen raw buffer + dirty-rect Retina grain composite onto live layer!
   if (preset.texture === 'graphite') {
-    const ctx = getPencilCtx()
-    if (!ctx) return
+    const buf = ensurePencilBuffers()
+    if (!buf) return
     const opts = {
       color,
       size,
       opacity: props.tool.opacity ?? preset.defaultOpacity,
       simulatePressure: !realPressure,
-      dpr: canvasDpr,
     }
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    const expand = (r) => {
+      if (r.empty) return
+      if (r.minX < minX) minX = r.minX
+      if (r.minY < minY) minY = r.minY
+      if (r.maxX > maxX) maxX = r.maxX
+      if (r.maxY > maxY) maxY = r.maxY
+    }
+
     if (pencilFullRedrawLive) {
       pencilFullRedrawLive = false
-      redrawPencilCanvas()
+      buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
+      buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
       pencilCarry = 0
       if (pointsBuf.length === 1) {
-        stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0, 0)
+        expand(stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0))
       } else {
         for (let i = 1; i < pointsBuf.length; i++) {
-          pencilCarry = stampPencilSegment(ctx, pointsBuf[i - 1], pointsBuf[i], opts, pencilCarry, i)
+          const res = stampRawSegment(buf.rawCtx, pointsBuf[i - 1], pointsBuf[i], opts, pencilCarry)
+          pencilCarry = res.carry
+          expand(res)
         }
       }
       pencilStampedCount = pointsBuf.length
-      ctx.globalAlpha = 1
+      if (minX !== Infinity) {
+        compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1)
+      }
       return
     }
+
     if (pencilStampedCount === 0) {
-      stampPencilSegment(ctx, pointsBuf[0], pointsBuf[0], opts, 0, 0)
+      buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
+      buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
+      expand(stampRawSegment(buf.rawCtx, pointsBuf[0], pointsBuf[0], opts, 0))
       pencilStampedCount = 1
     }
     while (pencilStampedCount < pointsBuf.length) {
-      pencilCarry = stampPencilSegment(
-        ctx,
+      const res = stampRawSegment(
+        buf.rawCtx,
         pointsBuf[pencilStampedCount - 1],
         pointsBuf[pencilStampedCount],
         opts,
         pencilCarry,
-        pencilStampedCount,
       )
+      pencilCarry = res.carry
+      expand(res)
       pencilStampedCount++
     }
-    ctx.globalAlpha = 1
+    if (minX !== Infinity) {
+      compositeGrainRect(buf.raw, buf.liveCtx, canvasDpr, canvasW, canvasH, minX, minY, maxX, maxY, 1)
+    }
     return
   }
 
@@ -777,8 +925,23 @@ function endGesture(e) {
   pencilStampedCount = 0
   pencilFullRedrawLive = false
   clearLiveDom()
-  if (!pts.length) return
-  emit('commit', buildStroke(pts))
+  if (!pts.length) {
+    clearLivePencilBuffers()
+    return
+  }
+  const committed = buildStroke(pts)
+  if (committed.pen === 'pencil') {
+    // Blit finished live stroke straight into committed canvas immediately (O(1) — zero redraw of prior strokes!)
+    const buf = ensurePencilBuffers()
+    if (buf) {
+      buf.mainCtx.globalCompositeOperation = 'source-over'
+      buf.mainCtx.globalAlpha = 1
+      buf.mainCtx.drawImage(buf.live, 0, 0, buf.live.width, buf.live.height, 0, 0, canvasW, canvasH)
+      clearLivePencilBuffers()
+      renderedPencils.push({ id: committed.id, color: committed.color || '#111111' })
+    }
+  }
+  emit('commit', committed)
 }
 
 function onPointerLeave(e) {
@@ -805,7 +968,7 @@ function onWindowBlur() {
 }
 
 watch(
-  () => [props.tool.kind, props.tool.pen, props.tool.size],
+  () => [props.tool.kind, props.tool.pen, props.tool.size, props.tool.color],
   () => {
     if (props.tool.kind !== 'eraser') setHoverEraseDom(null)
     if (cursorVisible) updateCursorDom(lastHoverX, lastHoverY, true, lastHoverTilt, lastHoverAzimuth)
@@ -816,7 +979,7 @@ watch(
   () => [props.strokes, props.board.w, props.board.h, props.theme],
   () => {
     invalidateMetric()
-    redrawPencilCanvas()
+    syncPencilCanvas()
   },
   { flush: 'post' },
 )
@@ -894,8 +1057,9 @@ const wrapStyle = computed(() => {
 
 <template>
   <div class="gm-surface-wrap" :style="wrapStyle">
-    <!-- Dedicated 120fps High-DPI Canvas 2D layer for realistic granular graphite pencil strokes -->
+    <!-- Dedicated 120fps High-DPI Canvas 2D layers for continuous zero-banding graphite pencil strokes -->
     <canvas ref="pencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
+    <canvas ref="livePencilCanvasEl" class="gm-pencil-canvas" aria-hidden="true" />
 
     <!-- Crisp Vector SVG layer for pen, fineliner, highlighter, and direct-DOM hover cursor -->
     <svg
@@ -1025,6 +1189,33 @@ const wrapStyle = computed(() => {
               :fill="tool.kind === 'eraser' ? (cursorOnDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)') : 'none'"
               :stroke="cursorOnDark ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.62)'"
               stroke-width="1"
+            />
+            <!-- Chisel rounded-rectangle cursor for highlighter -->
+            <rect
+              v-if="!cursorOnDark"
+              ref="cursorHiOuterEl"
+              x="-4"
+              y="-12"
+              width="8"
+              height="24"
+              rx="3"
+              fill="none"
+              stroke="rgba(255,255,255,0.92)"
+              stroke-width="2.6"
+              style="display: none"
+            />
+            <rect
+              ref="cursorHiInnerEl"
+              x="-4"
+              y="-12"
+              width="8"
+              height="24"
+              rx="3"
+              fill="#fff01f"
+              fill-opacity="0.32"
+              :stroke="cursorOnDark ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.62)'"
+              stroke-width="1"
+              style="display: none"
             />
           </g>
           <template v-if="tool.kind === 'eraser'">

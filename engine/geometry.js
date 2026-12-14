@@ -1,5 +1,5 @@
 // Geometry, SVG path conversion, eraser layer partitioning, and hit-testing utilities.
-import { getStroke, stabilizePoints } from './freehand.js'
+import { getStroke, simplifyPoints, stabilizePoints } from './freehand.js'
 import { PEN_BY_ID } from './pens.js'
 
 const round1 = (n) => Math.round(n * 10) / 10
@@ -35,25 +35,27 @@ export function getSvgPathFromStroke(rings) {
 }
 
 // Smooth Quadratic Bezier centerline path for uniform-width pens (fineliner & highlighter).
-// Runs corner-preserving spatial stabilization to eliminate iPad Apple Pencil diagonal grid wobble!
+// Runs corner-preserving spatial stabilization + RDP curve simplification to eliminate BOTH
+// iPad Apple Pencil diagonal grid wobble AND desktop mouse integer-pixel staircases!
 export function centerlinePath(points) {
   if (!Array.isArray(points) || points.length < 2) return ''
-  const pts = points.length >= 3 ? stabilizePoints(points, { step: 3.2, passes: 6 }) : points
+  const stabilized = points.length >= 3 ? stabilizePoints(points, { step: 3.2, passes: 8 }) : points
+  const pts = stabilized.length >= 4 ? simplifyPoints(stabilized, 0.72, 0) : stabilized
   if (pts.length < 2) return ''
   if (pts.length === 2) {
-    return `M${round1(pts[0][0])},${round1(pts[0][1])}L${round1(pts[1][0])},${round1(pts[1][1])}`
+    return `M${round2(pts[0][0])},${round2(pts[0][1])}L${round2(pts[1][0])},${round2(pts[1][1])}`
   }
-  let d = `M${round1(pts[0][0])},${round1(pts[0][1])}`
+  let d = `M${round2(pts[0][0])},${round2(pts[0][1])}`
   const m0x = (pts[0][0] + pts[1][0]) / 2
   const m0y = (pts[0][1] + pts[1][1]) / 2
-  d += `L${round1(m0x)},${round1(m0y)}`
+  d += `L${round2(m0x)},${round2(m0y)}`
   for (let i = 1; i < pts.length - 1; i++) {
     const mx = (pts[i][0] + pts[i + 1][0]) / 2
     const my = (pts[i][1] + pts[i + 1][1]) / 2
-    d += `Q${round1(pts[i][0])},${round1(pts[i][1])} ${round1(mx)},${round1(my)}`
+    d += `Q${round2(pts[i][0])},${round2(pts[i][1])} ${round2(mx)},${round2(my)}`
   }
   const end = pts[pts.length - 1]
-  d += `L${round1(end[0])},${round1(end[1])}`
+  d += `L${round2(end[0])},${round2(end[1])}`
   return d
 }
 

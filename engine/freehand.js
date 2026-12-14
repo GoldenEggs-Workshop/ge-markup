@@ -19,10 +19,75 @@ function lerpAngle(a, b, f) {
 }
 
 /**
+ * Ramer-Douglas-Peucker simplification that preserves both spatial curves AND significant pressure changes.
+ * Collapses noisy mouse integer-pixel staircases & residual iPad diagonal ripples into clean long Bezier spans.
+ */
+export function simplifyPoints(points, epsilon = 0.65, pressureEps = 0.09) {
+  if (!Array.isArray(points) || points.length <= 2) return points || []
+  const epsSq = epsilon * epsilon
+  const keep = new Uint8Array(points.length)
+  keep[0] = 1
+  keep[points.length - 1] = 1
+
+  const stack = [[0, points.length - 1]]
+  while (stack.length) {
+    const [start, end] = stack.pop()
+    if (end - start <= 1) continue
+    const a = points[start]
+    const b = points[end]
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    const lenSq = dx * dx + dy * dy
+    const pa = a[2] ?? 0.5
+    const pb = b[2] ?? 0.5
+
+    let maxDistSq = 0
+    let maxPDiff = 0
+    let split = -1
+    for (let i = start + 1; i < end; i++) {
+      const p = points[i]
+      let t = 0
+      let dSq
+      if (lenSq <= 0.0001) {
+        const ex = p[0] - a[0]
+        const ey = p[1] - a[1]
+        dSq = ex * ex + ey * ey
+      } else {
+        t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq
+        const ct = t < 0 ? 0 : t > 1 ? 1 : t
+        const ex = p[0] - (a[0] + ct * dx)
+        const ey = p[1] - (a[1] + ct * dy)
+        dSq = ex * ex + ey * ey
+      }
+      const pInterp = pa + (pb - pa) * (t < 0 ? 0 : t > 1 ? 1 : t)
+      const pDiff = Math.abs((p[2] ?? 0.5) - pInterp)
+      if (dSq > maxDistSq || (dSq === maxDistSq && pDiff > maxPDiff)) {
+        maxDistSq = dSq
+        maxPDiff = pDiff
+        split = i
+      } else if (pressureEps > 0 && pDiff > maxPDiff && maxDistSq <= epsSq) {
+        maxPDiff = pDiff
+        split = i
+      }
+    }
+    if (split > 0 && (maxDistSq > epsSq || (pressureEps > 0 && maxPDiff > pressureEps))) {
+      keep[split] = 1
+      stack.push([start, split], [split, end])
+    }
+  }
+
+  const out = []
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) out.push(points[i])
+  }
+  return out
+}
+
+/**
  * Uniform arc-length resampling + multi-pass corner-preserving spatial Gaussian smoothing.
  * Eliminates periodic Apple Pencil diagonal digitizer wobble while pinning endpoints & keeping sharp corners crisp.
  */
-export function stabilizePoints(points, { step = 3.2, passes = 6 } = {}) {
+export function stabilizePoints(points, { step = 3.2, passes = 8 } = {}) {
   if (!Array.isArray(points) || points.length < 3) return points || []
 
   // 1. Uniform spatial resampling along arc length
@@ -70,19 +135,19 @@ export function stabilizePoints(points, { step = 3.2, passes = 6 } = {}) {
       const p0 = cur[i - 1]
       const p1 = cur[i]
       const p2 = cur[i + 1]
-      // Check macro chord (+/-3 samples ~ 10px) so real corners stay sharp while small digitizer wiggles smooth fully
-      const mPrev = cur[Math.max(0, i - 3)]
-      const mNext = cur[Math.min(cur.length - 1, i + 3)]
+      // Check macro chord (+/-4 samples ~ 13px) so real corners stay sharp while slow iPad diagonal ripples smooth fully
+      const mPrev = cur[Math.max(0, i - 4)]
+      const mNext = cur[Math.min(cur.length - 1, i + 4)]
       const dx1 = p1[0] - mPrev[0]
       const dy1 = p1[1] - mPrev[1]
       const dx2 = mNext[0] - p1[0]
       const dy2 = mNext[1] - p1[1]
       const l1 = Math.hypot(dx1, dy1)
       const l2 = Math.hypot(dx2, dy2)
-      let w = 0.56
-      if (l1 > 4 && l2 > 4) {
+      let w = 0.62
+      if (l1 > 5 && l2 > 5) {
         const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
-        if (dot < 0.25) w = 0.1
+        if (dot < 0.25) w = 0.08
       }
       const keep = 1 - w
       const half = w * 0.5
@@ -112,12 +177,13 @@ function disc(cx, cy, r) {
 }
 
 function walk(points, step) {
-  const stabilized = points.length >= 3 ? stabilizePoints(points, { step: Math.max(3.0, step), passes: 6 }) : points
+  const stabilized = points.length >= 3 ? stabilizePoints(points, { step: Math.max(3.0, step), passes: 8 }) : points
+  const clean = stabilized.length >= 4 ? simplifyPoints(stabilized, 0.55, 0.08) : stabilized
   const out = []
   let along = 0
-  for (let i = 0; i < stabilized.length; i++) {
-    const cur = stabilized[i]
-    const prev = i > 0 ? stabilized[i - 1] : cur
+  for (let i = 0; i < clean.length; i++) {
+    const cur = clean[i]
+    const prev = i > 0 ? clean[i - 1] : cur
     const seg = i > 0 ? dist(cur, prev) : 0
     along += seg
     out.push({
@@ -125,7 +191,7 @@ function walk(points, step) {
       pressure: cur[2] >= 0 ? cur[2] : 0.5,
       tilt: cur[3] > 0 ? cur[3] : 0,
       azimuth: typeof cur[4] === 'number' ? cur[4] : null,
-      speed: seg,
+      speed: Math.min(seg, step * 2.5),
       along,
     })
   }
