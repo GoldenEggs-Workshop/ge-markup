@@ -442,3 +442,167 @@ test('package contains zero React imports and zero native browser pickers or dia
 
   assert.deepEqual(bad, [])
 })
+
+test('P0-5: MarkupCanvas emits change immediately on the very first stroke, text note, or erase without firing on initial seed', async () => {
+  const { createRenderer, defineComponent, h, nextTick, watch, effectScope } = await import('vue')
+  const { parse, compileScript } = await import('@vue/compiler-sfc')
+  const { useDrawing } = await import('../utils/useDrawing.js')
+
+  // 1. Direct useDrawing + Vue lazy watch semantics
+  const seed = { id: 1, pen: 'pen', color: '#111111', size: 4, opacity: 1, points: [[10, 10, 0.5], [30, 30, 0.5]] }
+  const firstStroke = { id: 2, pen: 'pen', color: '#2563eb', size: 4, opacity: 1, points: [[40, 40, 0.5], [80, 40, 0.5]] }
+  const emissions = []
+  const scope = effectScope()
+  let drawing
+  scope.run(() => {
+    drawing = useDrawing([seed])
+    watch(
+      () => drawing.strokes.value,
+      (next) => emissions.push(next),
+    )
+  })
+  await nextTick()
+  assert.equal(emissions.length, 0, 'initial seed must not emit change')
+
+  drawing.commit([...drawing.strokes.value, firstStroke])
+  await nextTick()
+  assert.equal(emissions.length, 1, 'very first committed stroke must emit change immediately')
+  assert.deepEqual(emissions[0].map((s) => s.id), [1, 2])
+  scope.stop()
+
+  // 2. Real MarkupCanvas.vue component setup test (compiled via @vue/compiler-sfc, zero swallowed first change)
+  const root = path.resolve(import.meta.dirname, '..')
+  const canvasPath = path.join(root, 'components', 'MarkupCanvas.vue')
+  const sfcSrc = fs.readFileSync(canvasPath, 'utf8')
+  assert.equal(sfcSrc.includes('firstStrokeSync'), false, 'firstStrokeSync guard must be removed')
+
+  const { descriptor } = parse(sfcSrc, { filename: canvasPath })
+  const compiled = compileScript(descriptor, { id: 'gm-test-canvas', inlineTemplate: false })
+
+  // Stub child components so MarkupCanvas setup() runs identically to production without needing DOM/Canvas
+  const Stub = defineComponent({ name: 'Stub', render: () => null })
+  const code = compiled.content
+    .replace(/from ['"]\.\/DrawSurface\.vue['"]/g, 'from "stub:DrawSurface"')
+    .replace(/from ['"]\.\/MarkupToolbar\.vue['"]/g, 'from "stub:MarkupToolbar"')
+    .replace(/from ['"]\.\/PeerCursors\.vue['"]/g, 'from "stub:PeerCursors"')
+    .replace(/from ['"]\.\/StrokeAuthorPill\.vue['"]/g, 'from "stub:StrokeAuthorPill"')
+    .replace(/from ['"]\.\/TextNotesLayer\.vue['"]/g, 'from "stub:TextNotesLayer"')
+
+  // Load MarkupCanvas compiled script with real engine/utils modules and stubbed Vue child components
+  const realVue = await import('vue')
+  const realEngine = await import('../engine/index.js')
+  const realColors = await import('../utils/colors.js')
+  const realAnchors = await import('../utils/anchors.js')
+  const realClusters = await import('../utils/clusters.js')
+  const realUseDrawing = await import('../utils/useDrawing.js')
+
+  const rewritten = code
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"]vue['"]/g, 'const {$1} = __deps.vue;')
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"]\.\.\/engine\/index\.js['"]/g, 'const {$1} = __deps.engine;')
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"]\.\.\/utils\/colors\.js['"]/g, 'const {$1} = __deps.colors;')
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"]\.\.\/utils\/anchors\.js['"]/g, 'const {$1} = __deps.anchors;')
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"]\.\.\/utils\/clusters\.js['"]/g, 'const {$1} = __deps.clusters;')
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"]\.\.\/utils\/useDrawing\.js['"]/g, 'const {$1} = __deps.useDrawing;')
+    .replace(/import\s+(\w+)\s+from\s+['"]stub:\w+['"]/g, 'const $1 = __deps.Stub;')
+    .replace(/export\s+default\s+/, 'return ')
+
+  const prevWin = globalThis.window
+  globalThis.window = { addEventListener() {}, removeEventListener() {} }
+  try {
+    const compDef = new Function('__deps', rewritten)({
+      vue: realVue,
+      engine: realEngine,
+      colors: realColors,
+      anchors: realAnchors,
+      clusters: realClusters,
+      useDrawing: realUseDrawing,
+      Stub,
+    })
+
+    // Headless renderer so Vue component lifecycle + watchers execute natively
+    const noop = () => {}
+    const createNode = (tag) => ({ tag, children: [], parentNode: null })
+    const renderer = createRenderer({
+      patchProp: noop,
+      insert: (child, parent) => {
+        if (!child || !parent) return
+        child.parentNode = parent
+        parent.children.push(child)
+      },
+      remove: noop,
+      createElement: (tag) => createNode(tag),
+      createText: (t) => createNode(`#text:${t}`),
+      createComment: (t) => createNode(`#comment:${t}`),
+      setText: noop,
+      setElementText: noop,
+      parentNode: (node) => node?.parentNode || null,
+      nextSibling: () => null,
+    })
+
+    const mountWithInitial = async (initialStrokes) => {
+      const changes = []
+      let exposed = null
+      const Harness = defineComponent({
+        setup(props, ctx) {
+          exposed = compDef.setup(props, ctx)
+          return () => null
+        },
+        props: compDef.props,
+        emits: compDef.emits,
+      })
+      const container = createNode('root')
+      const app = renderer.createApp({
+        render: () =>
+          h(Harness, {
+            board: { w: 400, h: 300 },
+            initialStrokes,
+            editing: true,
+            canEdit: true,
+            onChange: (next) => changes.push(next),
+          }),
+      })
+      app.mount(container)
+      await nextTick()
+      return { exposed, changes, unmount: () => app.unmount() }
+    }
+
+    // Case A: First stroke commit on empty canvas emits immediately
+    {
+      const { exposed, changes, unmount } = await mountWithInitial([])
+      assert.equal(changes.length, 0, 'mount with empty initialStrokes must not emit change')
+      exposed.onSurfaceCommit(firstStroke)
+      await nextTick()
+      assert.equal(changes.length, 1, '1st stroke commit must emit change')
+      assert.deepEqual(changes[0].map((s) => s.id), [2])
+      unmount()
+    }
+
+    // Case B: First erase on seeded canvas emits immediately
+    {
+      const { exposed, changes, unmount } = await mountWithInitial([seed])
+      assert.equal(changes.length, 0, 'mount with seeded initialStrokes must not emit change')
+      exposed.onSurfaceErase([seed.id])
+      await nextTick()
+      assert.equal(changes.length, 1, '1st erase must emit change')
+      assert.deepEqual(changes[0], [])
+      unmount()
+    }
+
+    // Case C: First text note commit on empty canvas emits immediately
+    {
+      const { exposed, changes, unmount } = await mountWithInitial([])
+      assert.equal(changes.length, 0)
+      exposed.draftNote.value = { x: 50, y: 60, text: '首条便签', editId: null, color: '#111111' }
+      exposed.commitDraftNote()
+      await nextTick()
+      assert.equal(changes.length, 1, '1st text note must emit change')
+      assert.equal(changes[0].length, 1)
+      assert.equal(changes[0][0].pen, 'text')
+      assert.equal(changes[0][0].text, '首条便签')
+      unmount()
+    }
+  } finally {
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+  }
+})

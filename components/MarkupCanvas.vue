@@ -124,15 +124,10 @@ watch(
   },
 )
 
-// Emit stroke updates to parent (skip initial seed).
-let firstStrokeSync = true
+// Emit stroke updates to parent (Vue watch is lazy by default, so initial seed never fires).
 watch(
   () => drawing.strokes.value,
   (next) => {
-    if (firstStrokeSync) {
-      firstStrokeSync = false
-      return
-    }
     emit('change', next)
   },
 )
