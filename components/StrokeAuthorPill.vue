@@ -51,7 +51,9 @@ function onMove(e) {
   const target = e.target
   if (
     target instanceof Element &&
-    target.closest('.m3-topbar, .m3-rail, .m3-bottom-nav, .gm-dock, .overlay, .modal, .gm-text-editor, .gm-text-note')
+    target.closest(
+      '.ge-topbar, .ge-rail, .ge-mobile-nav, .ge-sheet-scrim, .ge-sheet-panel, .ge-cmd-backdrop, .ge-notif-panel, .ge-confirm-dialog, .m3-scrim, .m3-topbar, .m3-rail, .m3-bottom-nav, .gm-dock, .overlay, .modal, .gm-text-editor, .gm-text-note',
+    )
   ) {
     hideNow()
     return

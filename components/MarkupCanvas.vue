@@ -322,7 +322,7 @@ function commitDraftNote() {
   }
   const noteColor = tool.active === 'eraser' ? inkColor.value : tool.color || inkColor.value
   if (editId != null) {
-    const next = drawing.strokes.value.map((s) => (s.id === editId ? { ...s, text, color: noteColor } : s))
+    const next = drawing.strokes.value.map((s) => (s.id === editId ? { ...s, text, color: s.color || noteColor } : s))
     drawing.commit(next)
     return
   }

@@ -2,7 +2,10 @@ import type { DefineComponent, Plugin } from 'vue'
 
 export type PenId = 'pencil' | 'pen' | 'fineliner' | 'highlighter'
 
-export type StrokePoint = [number, number, number] | [number, number, number, number]
+export type StrokePoint =
+  | [number, number, number]
+  | [number, number, number, number]
+  | [number, number, number, number, number]
 
 export interface StrokeAnchor {
   id: string
@@ -88,7 +91,12 @@ export declare const SITE_SWATCHES_DARK: string[]
 export declare const IMAGE_SWATCHES: string[]
 
 export declare function getStroke(raw: StrokePoint[], options?: Record<string, unknown>): number[][][]
-export declare function centerlinePath(points: StrokePoint[], streamline?: number): string
+export declare function getSvgPathFromStroke(points: number[][], closed?: boolean): string
+export declare function runPoints(points: StrokePoint[], start?: number, end?: number): number[][]
+export declare function distSqPointToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number
+export declare function buildHitEntry(stroke: MarkupStroke, author: Record<string, any>, hitKey: string): Record<string, any> | null
+export declare function pointHitsEntry(x: number, y: number, entry: Record<string, any>): boolean
+export declare function centerlinePath(points: StrokePoint[], streamline?: number | Record<string, unknown>): string
 export declare function strokePath(pen: string, size: number, points: StrokePoint[], isComplete?: boolean, shape?: MarkupStroke['shape']): string
 export declare function dotRadius(size: number): number
 export declare function polylinePath(points: StrokePoint[]): string
@@ -103,6 +111,8 @@ export declare function toSvg(
 ): string
 
 export declare function colorOf(openId?: string, taken?: string[]): string
+export declare function parseHexRgb(hex: string): [number, number, number] | null
+export declare function isPaleHex(hex: string): boolean
 export declare function adaptColorForTheme(color: string, theme: 'light' | 'dark', adaptive?: boolean): string
 export declare function adaptStrokeForTheme(stroke: MarkupStroke, theme: 'light' | 'dark', adaptive?: boolean): MarkupStroke
 export declare function captureAnchor(point: StrokePoint, overlayEl: Element | null): StrokeAnchor | null
@@ -117,10 +127,13 @@ export declare function inkCount(strokes: MarkupStroke[] | null | undefined): nu
 export declare function layerColor(layer: Pick<MarkupLayer, 'open_id' | 'strokes'>): string
 export declare function clusters(strokes: MarkupStroke[], gap?: number): Array<{ top: number; bottom: number; left: number; right: number; count: number }>
 export declare function formatShortTime(iso?: string, now?: number): string
+export declare function useDrawing(initial?: MarkupStroke[]): Record<string, any>
 
+export declare const BarSlider: DefineComponent<Record<string, any>>
 export declare const DrawSurface: DefineComponent<Record<string, any>>
 export declare const MarkupCanvas: DefineComponent<Record<string, any>>
 export declare const MarkupToolbar: DefineComponent<Record<string, any>>
+export declare const MorphBar: DefineComponent<Record<string, any>>
 export declare const PeerCursors: DefineComponent<Record<string, any>>
 export declare const PenIcon: DefineComponent<Record<string, any>>
 export declare const StrokeAuthorPill: DefineComponent<Record<string, any>>

@@ -659,36 +659,40 @@ export function renderPencilRunToPngDataUrl(strokes, boardW, boardH) {
   const bh = by2 - by
   if (bw <= 0 || bh <= 0) return null
 
-  const dpr = Math.max(1, Math.min(2, Math.sqrt(10_000_000 / Math.max(1, bw * bh))))
+  const dpr = Math.max(0.5, Math.min(2, Math.sqrt(10_000_000 / Math.max(1, bw * bh))))
   const cw = Math.max(1, Math.round(bw * dpr))
   const ch = Math.max(1, Math.round(bh * dpr))
 
   const raw = document.createElement('canvas')
   const temp = document.createElement('canvas')
   const out = document.createElement('canvas')
-  raw.width = temp.width = out.width = cw
-  raw.height = temp.height = out.height = ch
-  const rawCtx = raw.getContext('2d')
-  const tempCtx = temp.getContext('2d')
-  const outCtx = out.getContext('2d')
-  if (!rawCtx || !tempCtx || !outCtx) return null
-  outCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-  for (let i = 0; i < strokes.length; i++) {
-    const st = strokes[i]
-    if (!st?.points?.length) continue
-    const shifted = {
-      ...st,
-      points: st.points.map(([x, y, ...rest]) => [x - bx, y - by, ...rest]),
-    }
-    drawPencilStrokeBuffered(raw, rawCtx, temp, tempCtx, outCtx, dpr, bw, bh, shifted, 1)
-  }
-
   try {
+    raw.width = temp.width = out.width = cw
+    raw.height = temp.height = out.height = ch
+    const rawCtx = raw.getContext('2d')
+    const tempCtx = temp.getContext('2d')
+    const outCtx = out.getContext('2d')
+    if (!rawCtx || !tempCtx || !outCtx) return null
+    outCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+    for (let i = 0; i < strokes.length; i++) {
+      const st = strokes[i]
+      if (!st?.points?.length) continue
+      const shifted = {
+        ...st,
+        points: st.points.map(([x, y, ...rest]) => [x - bx, y - by, ...rest]),
+      }
+      drawPencilStrokeBuffered(raw, rawCtx, temp, tempCtx, outCtx, dpr, bw, bh, shifted, 1)
+    }
+
     const href = out.toDataURL('image/png')
     if (!href || !href.startsWith('data:image/png')) return null
     return { href, x: bx, y: by, w: bw, h: bh }
   } catch {
     return null
+  } finally {
+    raw.width = raw.height = 0
+    temp.width = temp.height = 0
+    out.width = out.height = 0
   }
 }

@@ -455,7 +455,41 @@ function ensurePencilBuffers() {
   return { main, mainCtx, live, liveCtx, raw: rawPencilCanvas, rawCtx: rawPencilCtx }
 }
 
+function collectPencilStrokes(list) {
+  const out = []
+  if (!Array.isArray(list)) return out
+  for (let i = 0; i < list.length; i++) {
+    const st = list[i]
+    if (st && !st.erase && st.pen === 'pencil') out.push(st)
+  }
+  return out
+}
+
+function releasePencilBuffers() {
+  if (pencilCanvasEl.value) {
+    pencilCanvasEl.value.width = 0
+    pencilCanvasEl.value.height = 0
+  }
+  if (livePencilCanvasEl.value) {
+    livePencilCanvasEl.value.width = 0
+    livePencilCanvasEl.value.height = 0
+  }
+  if (rawPencilCanvas) {
+    rawPencilCanvas.width = 0
+    rawPencilCanvas.height = 0
+  }
+  if (pencilHoverCanvasEl.value) {
+    pencilHoverCanvasEl.value.width = 0
+    pencilHoverCanvasEl.value.height = 0
+  }
+  canvasW = 0
+  canvasH = 0
+  canvasDpr = 0
+  renderedPencils = []
+}
+
 function clearLivePencilBuffers() {
+  if (!canvasW || !canvasH) return
   const buf = ensurePencilBuffers()
   if (!buf) return
   buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
@@ -463,18 +497,34 @@ function clearLivePencilBuffers() {
 }
 
 function redrawPencilCanvas() {
+  const pencils = collectPencilStrokes(props.strokes)
+  if (!pencils.length) {
+    if (props.disabled || (!canvasW && !canvasH)) {
+      if (canvasW || canvasH) releasePencilBuffers()
+      renderedPencils = []
+      renderedTheme = props.theme
+      return
+    }
+    const buf = ensurePencilBuffers()
+    if (buf) {
+      buf.mainCtx.clearRect(0, 0, canvasW, canvasH)
+      buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
+      buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
+    }
+    renderedPencils = []
+    renderedTheme = props.theme
+    return
+  }
   const buf = ensurePencilBuffers()
   if (!buf) return
   buf.mainCtx.clearRect(0, 0, canvasW, canvasH)
   buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
-  const list = Array.isArray(props.strokes) ? props.strokes : []
   const nextRendered = []
-  for (let i = 0; i < list.length; i++) {
-    const st = list[i]
-    if (!st || st.erase || st.pen !== 'pencil') continue
+  for (let i = 0; i < pencils.length; i++) {
+    const st = pencils[i]
     const scale = erasingIdSet.has(st.id) ? 0.16 : hoverEraseId === st.id ? 0.42 : 1
     drawPencilStrokeBuffered(buf.raw, buf.rawCtx, buf.live, buf.liveCtx, buf.mainCtx, canvasDpr, canvasW, canvasH, st, scale)
-    nextRendered.push({ id: st.id, color: st.color || '#111111' })
+    nextRendered.push({ id: st.id, color: st.color || '#111111', points: st.points })
   }
   buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
   buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
@@ -485,17 +535,26 @@ function redrawPencilCanvas() {
 
 // O(1) incremental sync: skips redraw completely after our own live blit and appends new strokes without clearing!
 function syncPencilCanvas() {
-  const w = Math.max(1, Math.round(props.board?.w || 0))
-  const h = Math.max(1, Math.round(props.board?.h || 0))
-  if (w !== canvasW || h !== canvasH || props.theme !== renderedTheme || erasingIdSet.size || hoverEraseId !== null) {
-    redrawPencilCanvas()
+  const next = collectPencilStrokes(props.strokes)
+  if (!next.length) {
+    if (renderedPencils.length || (props.disabled && (canvasW || canvasH))) {
+      redrawPencilCanvas()
+    }
     return
   }
-  const list = Array.isArray(props.strokes) ? props.strokes : []
-  const next = []
-  for (let i = 0; i < list.length; i++) {
-    const st = list[i]
-    if (st && !st.erase && st.pen === 'pencil') next.push(st)
+  const w = Math.max(1, Math.round(props.board?.w || 0))
+  const h = Math.max(1, Math.round(props.board?.h || 0))
+  const dpr = safeCanvasDpr(w, h)
+  if (
+    w !== canvasW ||
+    h !== canvasH ||
+    dpr !== canvasDpr ||
+    props.theme !== renderedTheme ||
+    erasingIdSet.size ||
+    hoverEraseId !== null
+  ) {
+    redrawPencilCanvas()
+    return
   }
   if (next.length < renderedPencils.length) {
     redrawPencilCanvas()
@@ -504,7 +563,7 @@ function syncPencilCanvas() {
   for (let i = 0; i < renderedPencils.length; i++) {
     const cur = renderedPencils[i]
     const n = next[i]
-    if (cur.id !== n.id || cur.color !== (n.color || '#111111')) {
+    if (cur.id !== n.id || cur.color !== (n.color || '#111111') || cur.points !== n.points) {
       redrawPencilCanvas()
       return
     }
@@ -515,7 +574,7 @@ function syncPencilCanvas() {
   for (let i = renderedPencils.length; i < next.length; i++) {
     const st = next[i]
     drawPencilStrokeBuffered(buf.raw, buf.rawCtx, buf.live, buf.liveCtx, buf.mainCtx, canvasDpr, canvasW, canvasH, st, 1)
-    renderedPencils.push({ id: st.id, color: st.color || '#111111' })
+    renderedPencils.push({ id: st.id, color: st.color || '#111111', points: st.points })
   }
   buf.liveCtx.clearRect(0, 0, canvasW, canvasH)
   buf.rawCtx.clearRect(0, 0, canvasW, canvasH)
@@ -1345,7 +1404,7 @@ function endGesture(e) {
       buf.mainCtx.globalAlpha = 1
       buf.mainCtx.drawImage(buf.live, 0, 0, buf.live.width, buf.live.height, 0, 0, canvasW, canvasH)
       clearLivePencilBuffers()
-      renderedPencils.push({ id: committed.id, color: committed.color || '#111111' })
+      renderedPencils.push({ id: committed.id, color: committed.color || '#111111', points: committed.points })
     }
   }
   // Restore hover preview immediately on lift (vertical 0 deg for highlighter, textured graphite dot for pencil).
@@ -1443,6 +1502,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearLiveDom()
   clearEraseVisuals()
+  releasePencilBuffers()
   unbindWindowMove()
   surfaceEl.value?.removeEventListener('touchstart', onSurfaceTouchStart)
   window.removeEventListener('resize', invalidateMetric)

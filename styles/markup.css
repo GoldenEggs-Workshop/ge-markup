@@ -1020,6 +1020,12 @@
   opacity: 1;
 }
 
+@media (hover: none), (pointer: coarse) {
+  .gm-text-note-del {
+    opacity: 0.85;
+  }
+}
+
 .gm-text-note-del:hover {
   background: rgba(185, 28, 28, 0.14);
   color: #b91c1c;
