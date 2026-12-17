@@ -606,3 +606,15 @@ test('P0-5: MarkupCanvas emits change immediately on the very first stroke, text
     else globalThis.window = prevWin
   }
 })
+
+test('AnnotateControls is exported self-contained with inline SVG icons and zero private modal selectors', () => {
+  const root = path.resolve(import.meta.dirname, '..')
+  const indexSrc = fs.readFileSync(path.join(root, 'index.js'), 'utf8')
+  const compSrc = fs.readFileSync(path.join(root, 'components/AnnotateControls.vue'), 'utf8')
+  const dtsSrc = fs.readFileSync(path.join(root, 'types/index.d.ts'), 'utf8')
+  assert.match(indexSrc, /import AnnotateControls from '\.\/components\/AnnotateControls\.vue'/)
+  assert.match(dtsSrc, /export declare const AnnotateControls:/)
+  assert.doesNotMatch(compSrc, /\.mv-root|\.lb|\.m3-scrim|\.m3-btn/)
+  assert.match(compSrc, /<svg\b/)
+  assert.match(compSrc, /modalSelector/)
+})

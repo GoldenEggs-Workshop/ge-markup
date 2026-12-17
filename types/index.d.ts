@@ -129,6 +129,24 @@ export declare function clusters(strokes: MarkupStroke[], gap?: number): Array<{
 export declare function formatShortTime(iso?: string, now?: number): string
 export declare function useDrawing(initial?: MarkupStroke[]): Record<string, any>
 
+export declare const AnnotateControls: DefineComponent<{
+  editing?: boolean
+  hideLayers?: boolean
+  persistentCount?: number
+  peerCount?: number
+  myCount?: number
+  showClear?: boolean
+  editLabel?: string
+  doneLabel?: string
+  editTitle?: string
+  doneTitle?: string
+  showLayersTitle?: string
+  hideLayersTitle?: string
+  clearTitle?: string
+  shortcut?: boolean
+  suppressed?: boolean
+  modalSelector?: string
+}>
 export declare const BarSlider: DefineComponent<Record<string, any>>
 export declare const DrawSurface: DefineComponent<Record<string, any>>
 export declare const MarkupCanvas: DefineComponent<Record<string, any>>

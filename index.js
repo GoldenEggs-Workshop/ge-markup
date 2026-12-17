@@ -1,4 +1,5 @@
 // @goldeneggs/markup — Pure Vue 3 collaborative annotation & markup library
+import AnnotateControls from './components/AnnotateControls.vue'
 import BarSlider from './components/BarSlider.vue'
 import DrawSurface from './components/DrawSurface.vue'
 import MarkupCanvas from './components/MarkupCanvas.vue'
@@ -10,6 +11,7 @@ import StrokeAuthorPill from './components/StrokeAuthorPill.vue'
 import TextNotesLayer from './components/TextNotesLayer.vue'
 
 export {
+  AnnotateControls,
   BarSlider,
   DrawSurface,
   MarkupCanvas,
@@ -68,6 +70,7 @@ export { clusters, formatShortTime, inkCount, isTextStroke, layerColor } from '.
 export { useDrawing } from './utils/useDrawing.js'
 
 const COMPONENTS = {
+  AnnotateControls,
   BarSlider,
   DrawSurface,
   MarkupCanvas,
